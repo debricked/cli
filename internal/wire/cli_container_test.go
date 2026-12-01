@@ -44,4 +44,5 @@ func assertCliContainer(t *testing.T, cc *CliContainer) {
 	assert.NotNil(t, cc.SBOMReporter())
 	assert.NotNil(t, cc.PolicyValidator())
 	assert.NotNil(t, cc.Sanitizer())
+	assert.NotNil(t, cc.Remediator())
 }

@@ -12,6 +12,9 @@ import (
 	"github.com/debricked/cli/internal/fingerprint"
 	"github.com/debricked/cli/internal/io"
 	"github.com/debricked/cli/internal/policy"
+	"github.com/debricked/cli/internal/remediation"
+	remediationSource "github.com/debricked/cli/internal/remediation/source"
+	remediationUpdater "github.com/debricked/cli/internal/remediation/updater"
 	licenseReport "github.com/debricked/cli/internal/report/license"
 	sbomReport "github.com/debricked/cli/internal/report/sbom"
 	vulnerabilityReport "github.com/debricked/cli/internal/report/vulnerability"
@@ -99,6 +102,11 @@ func (cc *CliContainer) wire() error {
 	cc.authenticator = cc.debClient.Authenticator()
 	cc.policyValidator = policy.Validator{DebClient: cc.debClient, FileSystem: io.FileSystem{}}
 	cc.sanitizer = sanitize.NewSanitizer(cc.finder)
+	cc.remediator = remediation.NewRemediator(
+		cc.finder,
+		remediationSource.HTTPSource{DebClient: cc.debClient},
+		remediationUpdater.HTTPUpdater{DebClient: cc.debClient},
+	)
 
 	return nil
 }
@@ -124,6 +132,7 @@ type CliContainer struct {
 	authenticator         auth.IAuthenticator
 	policyValidator       policy.IValidator
 	sanitizer             sanitize.ISanitizer
+	remediator            remediation.IRemediator
 }
 
 func (cc *CliContainer) DebClient() client.IDebClient {
@@ -172,6 +181,10 @@ func (cc *CliContainer) PolicyValidator() policy.IValidator {
 
 func (cc *CliContainer) Sanitizer() sanitize.ISanitizer {
 	return cc.sanitizer
+}
+
+func (cc *CliContainer) Remediator() remediation.IRemediator {
+	return cc.remediator
 }
 
 func wireErr(err error) error {
