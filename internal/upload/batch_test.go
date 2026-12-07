@@ -17,6 +17,7 @@ import (
 	"github.com/debricked/cli/internal/file"
 	"github.com/debricked/cli/internal/git"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUploadWithBadFiles(t *testing.T) {
@@ -221,6 +222,103 @@ func TestGetDebrickedConfig(t *testing.T) {
 	})
 	assert.Nil(t, err)
 	assert.JSONEq(t, string(configJSON), string(expectedJSON))
+}
+
+func TestGetDebrickedConfigRuntimes(t *testing.T) {
+	tests := []struct {
+		name     string
+		yaml     string
+		expected string
+	}{
+		{
+			name:     "name and version",
+			yaml:     "runtimes:\n  - name: php\n    version: '8.3.0'\n",
+			expected: `{"runtimes":[{"name":"php","version":"8.3.0"}]}`,
+		},
+		{
+			name:     "pURL",
+			yaml:     "runtimes:\n  - pURL: 'pkg:apk/alpine/php83@8.3.6-r0?arch=x86_64#bin/php'\n",
+			expected: `{"runtimes":[{"pURL":"pkg:apk/alpine/php83@8.3.6-r0?arch=x86_64#bin/php"}]}`,
+		},
+		{
+			name: "mixed entries and additional fields",
+			yaml: "runtimes:\n  - name: php\n    version: '8.3.0'\n    extra:\n      enabled: false\n" +
+				"  - pURL: 'pkg:apk/alpine/php83@8.3.6-r0'\n  - name: ''\n    version: null\n",
+			expected: `{"runtimes":[{"name":"php","version":"8.3.0","extra":{"enabled":false}},` +
+				`{"pURL":"pkg:apk/alpine/php83@8.3.6-r0"},{"name":"","version":null}]}`,
+		},
+		{
+			name:     "empty section",
+			yaml:     "runtimes: []\n",
+			expected: `{"runtimes":[]}`,
+		},
+		{
+			name:     "null section",
+			yaml:     "runtimes: null\n",
+			expected: `{"runtimes":null}`,
+		},
+		{
+			name: "absent section and existing configuration",
+			yaml: "overrides:\n  - pURL: pkg:npm/lodash\n    fileRegexes: ['.*']\n" +
+				"ignore:\n  packages:\n    - pURL: pkg:npm/react\n" +
+				"policies:\n  allow:\n    packages: [react]\n",
+			expected: `{"override":[{"pURL":"pkg:npm/lodash","version":false,"fileRegexes":[".*"]}],` +
+				`"ignore":{"packages":[{"pURL":"pkg:npm/react"}]},"policies":{"allow":{"packages":["react"]}}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "debricked-config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(tt.yaml), 0600))
+			config := GetDebrickedConfig(path)
+			require.NotNil(t, config)
+			configJSON, err := json.Marshal(config)
+			require.NoError(t, err)
+			assert.JSONEq(t, tt.expected, string(configJSON))
+		})
+	}
+}
+
+type captureFinishClient struct {
+	*testdata.DebClientMock
+	uri  string
+	body []byte
+}
+
+func (c *captureFinishClient) Post(uri string, format string, body *bytes.Buffer, timeout int) (*http.Response, error) {
+	c.uri = uri
+	c.body = append([]byte(nil), body.Bytes()...)
+	return c.DebClientMock.Post(uri, format, body, timeout)
+}
+
+func TestInitAnalysisUploadsRuntimes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "debricked-config.yaml")
+	yaml := "overrides:\n  - pURL: pkg:npm/lodash\n    fileRegexes: ['.*']\n" +
+		"ignore:\n  packages:\n    - pURL: pkg:npm/react\n" +
+		"policies:\n  allow:\n    packages: [react]\n" +
+		"runtimes:\n  - name: php\n    version: '8.3.0'\n  - pURL: 'pkg:apk/alpine/php83@8.3.6-r0'\n"
+	require.NoError(t, os.WriteFile(path, []byte(yaml), 0600))
+	config := GetDebrickedConfig(path)
+	require.NotNil(t, config)
+	meta, err := git.NewMetaObject("", "repository-name", "commit-name", "", "", "")
+	require.NoError(t, err)
+	mock := &captureFinishClient{DebClientMock: testdata.NewDebClientMock()}
+	mock.AddMockResponse(testdata.MockResponse{StatusCode: http.StatusNoContent})
+	var c client.IDebClient = mock
+	batch := newUploadBatch(&c, file.Groups{}, meta, "CLI", 0, false, config, false, false, false)
+	batch.ciUploadId = 1
+
+	require.NoError(t, batch.initAnalysis())
+	assert.Equal(t, "/api/1.0/open/finishes/dependencies/files/uploads", mock.uri)
+	var finish struct {
+		DebrickedConfig json.RawMessage `json:"debrickedConfig"`
+	}
+	require.NoError(t, json.Unmarshal(mock.body, &finish))
+	expected := `{"override":[{"pURL":"pkg:npm/lodash","version":false,"fileRegexes":[".*"]}],` +
+		`"ignore":{"packages":[{"pURL":"pkg:npm/react"}]},"policies":{"allow":{"packages":["react"]}},` +
+		`"runtimes":[{"name":"php","version":"8.3.0"},{"pURL":"pkg:apk/alpine/php83@8.3.6-r0"}]}`
+	assert.JSONEq(t, expected, string(finish.DebrickedConfig))
 }
 
 func TestGetDebrickedConfigIgnore(t *testing.T) {

@@ -74,6 +74,18 @@ Once you've installed the CLI, you're ready to scan your project. You can scan a
 
 When the scan is complete, you will see the total number of vulnerabilities found and a list of automation rules that have been evaluated. Read more about automations [here](https://debricked.com/docs/automation/automation-overview.html#automation-overview).
 
+### Runtime configuration
+You can specify runtimes in `debricked-config.yaml` using a name and version or a PURL:
+
+```yaml
+runtimes:
+  - name: "php"
+    version: "8.3.0"
+  - pURL: "pkg:apk/alpine/php83@8.3.6-r0"
+```
+
+The CLI passes these entries to the Debricked service without generating PURLs or runtime SBOM components.
+
 ### Exit codes
 | Code | Meaning |
 | ---- | ------- |
