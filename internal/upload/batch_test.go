@@ -289,6 +289,7 @@ type captureFinishClient struct {
 func (c *captureFinishClient) Post(uri string, format string, body *bytes.Buffer, timeout int) (*http.Response, error) {
 	c.uri = uri
 	c.body = append([]byte(nil), body.Bytes()...)
+
 	return c.DebClientMock.Post(uri, format, body, timeout)
 }
 
