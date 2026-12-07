@@ -13,6 +13,7 @@ import (
 	"github.com/debricked/cli/internal/io"
 	"github.com/debricked/cli/internal/policy"
 	"github.com/debricked/cli/internal/remediation"
+	remediationPr "github.com/debricked/cli/internal/remediation/pr"
 	remediationSource "github.com/debricked/cli/internal/remediation/source"
 	remediationUpdater "github.com/debricked/cli/internal/remediation/updater"
 	licenseReport "github.com/debricked/cli/internal/report/license"
@@ -107,6 +108,7 @@ func (cc *CliContainer) wire() error {
 		remediationSource.HTTPSource{DebClient: cc.debClient},
 		remediationUpdater.HTTPUpdater{DebClient: cc.debClient},
 	)
+	cc.publisher = remediationPr.NewPublisher(cc.remediator)
 
 	return nil
 }
@@ -133,6 +135,7 @@ type CliContainer struct {
 	policyValidator       policy.IValidator
 	sanitizer             sanitize.ISanitizer
 	remediator            remediation.IRemediator
+	publisher             remediationPr.IPublisher
 }
 
 func (cc *CliContainer) DebClient() client.IDebClient {
@@ -185,6 +188,10 @@ func (cc *CliContainer) Sanitizer() sanitize.ISanitizer {
 
 func (cc *CliContainer) Remediator() remediation.IRemediator {
 	return cc.remediator
+}
+
+func (cc *CliContainer) Publisher() remediationPr.IPublisher {
+	return cc.publisher
 }
 
 func wireErr(err error) error {

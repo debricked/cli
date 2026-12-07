@@ -104,6 +104,33 @@ func IsManifestOf(ecosystem string, path string) bool {
 	return validatorFor(packageManager.Manifests(), path) != nil
 }
 
+// IsLockFile is true if any package manager lists the file as a lock file.
+func IsLockFile(path string) bool {
+	return validatorFor(lockFileValidators, path) != nil
+}
+
+// IsLockFileOf is true if lockFile is the lock file of a package manager that uses manifest.
+func IsLockFileOf(manifest string, lockFile string) bool {
+	for _, packageManager := range Pms() {
+		if validatorFor(packageManager.LockFiles(), lockFile) != nil && IsManifestOf(packageManager.Name(), manifest) {
+			return true
+		}
+	}
+
+	return false
+}
+
+var lockFileValidators = lockFileValidatorsOf(Pms())
+
+func lockFileValidatorsOf(pms []IPm) map[string]util.FileValidator {
+	all := map[string]util.FileValidator{}
+	for _, packageManager := range pms {
+		maps.Copy(all, packageManager.LockFiles())
+	}
+
+	return all
+}
+
 func pmFor(ecosystem string) IPm {
 	name, ok := ecosystemPms[strings.ToLower(ecosystem)]
 	if !ok {

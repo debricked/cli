@@ -10,6 +10,7 @@ import (
 
 	"github.com/debricked/cli/internal/cmd/cmderror"
 	"github.com/debricked/cli/internal/remediation"
+	"github.com/debricked/cli/internal/remediation/pr"
 	"github.com/debricked/cli/internal/remediation/source"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
@@ -30,9 +31,27 @@ func (m *remediatorMock) Remediate(ctx context.Context, options remediation.Opti
 	return m.result, m.err
 }
 
+type publisherMock struct {
+	result  remediation.Result
+	err     error
+	called  bool
+	options remediation.Options
+	publish pr.Options
+}
+
+func (m *publisherMock) Publish(_ context.Context, options remediation.Options, publish pr.Options) (remediation.Result, error) {
+	m.called, m.options, m.publish = true, options, publish
+
+	return m.result, m.err
+}
+
 func execute(mock *remediatorMock, args ...string) (string, string, error) {
+	return executeWith(mock, &publisherMock{}, args...)
+}
+
+func executeWith(mock *remediatorMock, publisher *publisherMock, args ...string) (string, string, error) {
 	viper.Reset()
-	cmd := NewRemediateCmd(mock)
+	cmd := NewRemediateCmd(mock, publisher)
 	var out, errOut bytes.Buffer
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
@@ -55,9 +74,12 @@ var plannedResult = remediation.Result{
 }
 
 func TestNewRemediateCmd(t *testing.T) {
-	cmd := NewRemediateCmd(&remediatorMock{})
+	cmd := NewRemediateCmd(&remediatorMock{}, &publisherMock{})
 
-	for _, flag := range []string{RepositoryFlag, CommitFlag, VulnerabilityFlag, PackageFlag, ExclusionFlag, InclusionFlag, DryRunFlag, JsonFlag, TimeoutFlag} {
+	for _, flag := range []string{
+		RepositoryFlag, CommitFlag, VulnerabilityFlag, PackageFlag, ExclusionFlag, InclusionFlag, DryRunFlag, JsonFlag, TimeoutFlag,
+		CreatePrFlag, PrModeFlag, BaseBranchFlag, ScmProviderFlag, ScmApiUrlFlag, ScmTokenFlag, CommitAuthorFlag,
+	} {
 		assert.NotNil(t, cmd.Flags().Lookup(flag), flag)
 	}
 	assert.True(t, cmd.Flags().Lookup(SourceFileFlag).Hidden)
@@ -180,4 +202,144 @@ func TestRunENoTimeout(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.False(t, mock.hasDeadline, "0 waits as long as it takes")
+}
+
+var publishedResult = remediation.Result{
+	Status:  remediation.StatusApplied,
+	Targets: plannedResult.Targets,
+	Changes: []remediation.FileChange{{Path: "package.json"}},
+	PullRequests: []remediation.PullRequest{{
+		Identifier: "bulk_fix",
+		Branch:     "debricked-fix-bulk_fix-1a2b3c4d5e6f7a8b",
+		Base:       "main",
+		Title:      pr.BulkTitle,
+		URL:        "https://github.com/org/web/pull/7",
+		Action:     remediation.PullRequestCreated,
+		Closed:     []string{"https://github.com/org/web/pull/3"},
+	}},
+}
+
+func TestRunECreatePrUsesPublisher(t *testing.T) {
+	t.Setenv("DEBRICKED_SCM_TOKEN", "env-scm-token")
+	for _, key := range []string{"CI_COMMIT_BRANCH", "BITBUCKET_BRANCH", "BITBUCKET_PR_ID", "BUILD_SOURCEBRANCH"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("GITHUB_REF", "refs/heads/ci-branch")
+	remediator := &remediatorMock{}
+	publisher := &publisherMock{result: publishedResult}
+
+	out, errOut, err := executeWith(remediator, publisher, "repo", "--create-pr", "--pr-mode", "per-cve", "--base-branch", "develop",
+		"--scm-provider", "gitlab", "--scm-api-url", "https://git.example/api/v4", "--commit-author", "Bot <bot@example.com>", "-r", "org/web")
+
+	assert.NoError(t, err)
+	assert.True(t, publisher.called)
+	assert.Equal(t, remediation.Options{}, remediator.options, "the remediator is not called directly")
+	assert.Equal(t, "repo", publisher.options.RootPath)
+	assert.Equal(t, "per-cve", publisher.publish.Mode)
+	assert.Equal(t, "develop", publisher.publish.Base)
+	assert.Equal(t, "ci-branch", publisher.publish.CIBranch)
+	assert.Equal(t, "Bot <bot@example.com>", publisher.publish.Author)
+	assert.Equal(t, "gitlab", publisher.publish.Provider.Provider)
+	assert.Equal(t, "https://git.example/api/v4", publisher.publish.Provider.APIURL)
+	assert.Equal(t, "env-scm-token", publisher.publish.Provider.Token)
+	assert.Equal(t, "org/web", publisher.publish.Provider.Repository)
+	assert.Contains(t, out, "Pull requests:\n  created https://github.com/org/web/pull/7 (debricked-fix-bulk_fix-1a2b3c4d5e6f7a8b -> main)\n    replaced https://github.com/org/web/pull/3\n")
+	assert.Contains(t, errOut, "The fixes were committed to the fix branch")
+	assert.NotContains(t, out+errOut, "env-scm-token")
+}
+
+func TestRunEDefaultsToBulk(t *testing.T) {
+	publisher := &publisherMock{result: publishedResult}
+
+	_, _, err := executeWith(&remediatorMock{}, publisher, "--create-pr")
+
+	assert.NoError(t, err)
+	assert.Equal(t, pr.ModeBulk, publisher.publish.Mode)
+	assert.Equal(t, "auto", publisher.publish.Provider.Provider)
+}
+
+func TestRunEWithoutCreatePrDoesNotPublish(t *testing.T) {
+	publisher := &publisherMock{}
+
+	_, _, err := executeWith(&remediatorMock{result: plannedResult}, publisher, "--dry-run")
+
+	assert.NoError(t, err)
+	assert.False(t, publisher.called)
+}
+
+func TestRunEPrintsPlannedPullRequests(t *testing.T) {
+	result := plannedResult
+	result.PullRequests = []remediation.PullRequest{{Branch: "debricked-fix-bulk_fix-abc", Base: "main", Title: pr.BulkTitle, Action: remediation.PullRequestPlanned}}
+
+	out, errOut, err := executeWith(&remediatorMock{}, &publisherMock{result: result}, "--create-pr", "--dry-run")
+
+	assert.NoError(t, err)
+	assert.Contains(t, out, "  would open debricked-fix-bulk_fix-abc -> main: Bulk vulnerability fix - Lockfile fix\n")
+	assert.Contains(t, errOut, "Dry run: no files were written")
+}
+
+func TestRunEPullRequestFailedExitCode(t *testing.T) {
+	result := publishedResult
+	result.PullRequests = []remediation.PullRequest{{Branch: "b", Base: "main", Action: remediation.PullRequestFailed, Error: "push rejected"}}
+
+	out, errOut, err := executeWith(&remediatorMock{}, &publisherMock{result: result}, "--create-pr")
+
+	var cmdErr cmderror.CommandError
+	assert.ErrorAs(t, err, &cmdErr)
+	assert.Equal(t, PullRequestFailedExitCode, cmdErr.Code)
+	assert.Contains(t, out, "  failed b -> main\n")
+	assert.Contains(t, errOut, "Pull request b failed: push rejected")
+	assert.Contains(t, errOut, "Not every pull request could be opened. The working tree is unchanged")
+	assert.NotContains(t, errOut, "committed to the fix branch")
+}
+
+func TestRunEPerCvePartialValidationFailureExitCode(t *testing.T) {
+	result := publishedResult
+	result.Failed = []remediation.Failure{{Manifest: "package.json", Stage: remediation.StageValidate, Reason: "bad"}}
+	result.PullRequests = []remediation.PullRequest{
+		{Branch: "a", Base: "main", URL: "u", Action: remediation.PullRequestCreated},
+		{Branch: "b", Base: "main", Action: remediation.PullRequestFailed, Error: "the files were not updated (failed)"},
+	}
+
+	_, _, err := executeWith(&remediatorMock{}, &publisherMock{result: result}, "--create-pr", "--pr-mode", "per-cve")
+
+	var cmdErr cmderror.CommandError
+	assert.ErrorAs(t, err, &cmdErr)
+	assert.Equal(t, PullRequestFailedExitCode, cmdErr.Code)
+	assert.NotContains(t, err.Error(), "nothing was written")
+}
+
+func TestRunEPrintsWorkingTreeError(t *testing.T) {
+	result := publishedResult
+	result.PullRequests = []remediation.PullRequest{{Branch: "b", Base: "main", Action: remediation.PullRequestFailed, Error: "push rejected"}}
+	result.WorkingTreeError = "index.lock exists"
+
+	_, errOut, _ := executeWith(&remediatorMock{}, &publisherMock{result: result}, "--create-pr")
+
+	assert.Contains(t, errOut, "The working tree could not be restored: index.lock exists")
+	assert.NotContains(t, errOut, "The working tree is unchanged")
+}
+
+func TestRunEPublishError(t *testing.T) {
+	_, _, err := executeWith(&remediatorMock{}, &publisherMock{err: errors.New("no SCM token found")}, "--create-pr")
+
+	var cmdErr cmderror.CommandError
+	assert.ErrorAs(t, err, &cmdErr)
+	assert.Equal(t, FailureExitCode, cmdErr.Code)
+}
+
+func TestCiBranch(t *testing.T) {
+	env := func(values map[string]string) func(string) string {
+		return func(key string) string { return values[key] }
+	}
+
+	assert.Equal(t, "main", ciBranch(env(map[string]string{"CI_COMMIT_BRANCH": "main"})))
+	assert.Equal(t, "dev", ciBranch(env(map[string]string{"GITHUB_REF": "refs/heads/dev", "GITHUB_REF_NAME": "dev"})))
+	assert.Equal(t, "", ciBranch(env(map[string]string{"GITHUB_REF": "refs/pull/42/merge", "GITHUB_REF_TYPE": "branch", "GITHUB_REF_NAME": "42/merge"})))
+	assert.Equal(t, "", ciBranch(env(map[string]string{"GITHUB_REF": "refs/tags/v1", "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1"})))
+	assert.Equal(t, "feature/x", ciBranch(env(map[string]string{"BITBUCKET_BRANCH": "feature/x"})))
+	assert.Equal(t, "", ciBranch(env(map[string]string{"BITBUCKET_BRANCH": "feature/x", "BITBUCKET_PR_ID": "12"})))
+	assert.Equal(t, "release/1", ciBranch(env(map[string]string{"BUILD_SOURCEBRANCH": "refs/heads/release/1"})))
+	assert.Equal(t, "", ciBranch(env(map[string]string{"BUILD_SOURCEBRANCH": "refs/pull/7/merge"})))
+	assert.Equal(t, "", ciBranch(env(nil)))
 }

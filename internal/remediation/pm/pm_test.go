@@ -71,3 +71,11 @@ func TestEcosystems(t *testing.T) {
 	assert.False(t, IsSupportedEcosystem("maven"))
 	assert.False(t, IsManifestOf("maven", "pom.xml"))
 }
+
+func TestIsLockFile(t *testing.T) {
+	for _, lockFile := range []string{"package-lock.json", "web/npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml"} {
+		assert.True(t, IsLockFile(lockFile), lockFile)
+	}
+	assert.False(t, IsLockFile("package.json"))
+	assert.False(t, IsLockFile("Cargo.lock"))
+}

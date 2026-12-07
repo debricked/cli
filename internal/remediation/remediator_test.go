@@ -372,3 +372,26 @@ func TestRemediateFinderError(t *testing.T) {
 
 	assert.ErrorContains(t, err, "finder failed")
 }
+
+func TestManifestGroupsAttachesStrayLockFiles(t *testing.T) {
+	groups := []file.Group{
+		{ManifestFile: "root/web/package.json", LockFiles: []string{"root/web/npm-shrinkwrap.json"}},
+		{ManifestFile: "root/web/composer.json"},
+		{ManifestFile: "root/web/npm-shrinkwrap.json"},
+		{ManifestFile: "root/api/package.json", LockFiles: []string{"root/api/package-lock.json"}},
+		{ManifestFile: "root/orphan/npm-shrinkwrap.json"},
+		{ManifestFile: "root/php/composer.json"},
+		{ManifestFile: "root/php/npm-shrinkwrap.json"},
+	}
+
+	manifests := manifestGroups("root", groups)
+
+	assert.Equal(t, []manifestGroup{
+		{manifest: "api/package.json", lockFiles: []string{"api/package-lock.json"}},
+		{manifest: "orphan/npm-shrinkwrap.json", lockFiles: []string{}},
+		{manifest: "php/composer.json", lockFiles: []string{}},
+		{manifest: "php/npm-shrinkwrap.json", lockFiles: []string{}},
+		{manifest: "web/composer.json", lockFiles: []string{}},
+		{manifest: "web/package.json", lockFiles: []string{"web/npm-shrinkwrap.json"}},
+	}, manifests)
+}

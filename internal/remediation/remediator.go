@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -247,12 +249,55 @@ func manifestGroups(rootPath string, groups []file.Group) []manifestGroup {
 		for _, lockFile := range group.LockFiles {
 			lockFiles = append(lockFiles, relative(rootPath, lockFile))
 		}
-		sort.Strings(lockFiles)
 		manifests = append(manifests, manifestGroup{manifest: relative(rootPath, group.ManifestFile), lockFiles: lockFiles})
+	}
+	manifests = attachStrayLockFiles(manifests)
+	for i := range manifests {
+		sort.Strings(manifests[i].lockFiles)
+		// A stray lock file can also be listed in its manifest's group already.
+		manifests[i].lockFiles = slices.Compact(manifests[i].lockFiles)
 	}
 	sort.Slice(manifests, func(i, j int) bool { return manifests[i].manifest < manifests[j].manifest })
 
 	return manifests
+}
+
+// attachStrayLockFiles moves a lock file that the finder reports as a manifest of its own, such as
+// npm-shrinkwrap.json, into the group of its package manager's manifest in the same directory.
+// Otherwise the manifest would be updated without its lock file, and the two would no longer match.
+func attachStrayLockFiles(manifests []manifestGroup) []manifestGroup {
+	byDirectory := map[string][]int{}
+	for i, group := range manifests {
+		if !pm.IsLockFile(group.manifest) {
+			directory := path.Dir(group.manifest)
+			byDirectory[directory] = append(byDirectory[directory], i)
+		}
+	}
+
+	attached := map[int]bool{}
+	for i, group := range manifests {
+		if !pm.IsLockFile(group.manifest) {
+			continue
+		}
+		for _, owner := range byDirectory[path.Dir(group.manifest)] {
+			if pm.IsLockFileOf(manifests[owner].manifest, group.manifest) {
+				manifests[owner].lockFiles = append(manifests[owner].lockFiles, group.manifest)
+				manifests[owner].lockFiles = append(manifests[owner].lockFiles, group.lockFiles...)
+				attached[i] = true
+
+				break
+			}
+		}
+	}
+
+	kept := []manifestGroup{}
+	for i, group := range manifests {
+		if !attached[i] {
+			kept = append(kept, group)
+		}
+	}
+
+	return kept
 }
 
 func relative(rootPath, filePath string) string {

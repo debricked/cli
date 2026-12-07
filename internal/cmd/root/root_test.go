@@ -36,7 +36,7 @@ func TestNewRootCmd(t *testing.T) {
 		}
 	}
 	assert.Truef(t, match, "failed to assert that flag was present: "+OldAccessTokenFlag)
-	assert.Len(t, viperKeys, 24)
+	assert.Len(t, viperKeys, 26)
 
 	mcpMatch := false
 	for _, subCmd := range commands {

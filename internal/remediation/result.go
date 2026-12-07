@@ -51,14 +51,66 @@ type Failure struct {
 	Reason   string `json:"reason"`
 }
 
+type PullRequestAction string
+
+const (
+	PullRequestCreated   PullRequestAction = "created"
+	PullRequestUpdated   PullRequestAction = "updated"
+	PullRequestUnchanged PullRequestAction = "unchanged"
+	// PullRequestPlanned is a pull request that a dry run would open or update.
+	PullRequestPlanned PullRequestAction = "planned"
+	// PullRequestFailed is a pull request that could not be pushed, opened or updated.
+	PullRequestFailed PullRequestAction = "failed"
+)
+
+// PullRequest is a pull request (or merge request) opened or updated for a fix.
+type PullRequest struct {
+	// Identifier is the fix's part of the branch name, e.g. CVE_2021_23337 or bulk_fix.
+	Identifier string            `json:"identifier"`
+	Branch     string            `json:"branch"`
+	Base       string            `json:"base"`
+	Title      string            `json:"title"`
+	URL        string            `json:"url,omitempty"`
+	Action     PullRequestAction `json:"action"`
+	// Closed are the URLs of older pull requests for the same fix that this one replaced.
+	Closed []string `json:"closed,omitempty"`
+	Error  string   `json:"error,omitempty"`
+}
+
 type Result struct {
-	Status     Status       `json:"status"`
-	Repository string       `json:"repository"`
-	Commit     string       `json:"commit"`
-	Targets    []Target     `json:"targets"`
-	Skipped    []Skip       `json:"skipped"`
-	Changes    []FileChange `json:"changes"`
-	Failed     []Failure    `json:"failed"`
+	Status       Status        `json:"status"`
+	Repository   string        `json:"repository"`
+	Commit       string        `json:"commit"`
+	Targets      []Target      `json:"targets"`
+	Skipped      []Skip        `json:"skipped"`
+	Changes      []FileChange  `json:"changes"`
+	Failed       []Failure     `json:"failed"`
+	PullRequests []PullRequest `json:"pullRequests,omitempty"`
+	// WorkingTreeError says why the original branch or files could not be restored after a pull
+	// request was attempted.
+	WorkingTreeError string `json:"workingTreeError,omitempty"`
+}
+
+// HasOpenedPullRequest is true if any pull request was opened, updated or already up to date.
+func (r Result) HasOpenedPullRequest() bool {
+	for _, pullRequest := range r.PullRequests {
+		if pullRequest.Action != PullRequestFailed && pullRequest.Action != PullRequestPlanned {
+			return true
+		}
+	}
+
+	return false
+}
+
+// HasFailedPullRequest is true if any pull request could not be pushed, opened or updated.
+func (r Result) HasFailedPullRequest() bool {
+	for _, pullRequest := range r.PullRequests {
+		if pullRequest.Action == PullRequestFailed {
+			return true
+		}
+	}
+
+	return false
 }
 
 // HasFailedValidation is true if any updated file failed validation.
