@@ -8,6 +8,7 @@ import (
 	"github.com/debricked/cli/internal/sanitize/pm/cargo"
 	"github.com/debricked/cli/internal/sanitize/pm/cocoapods"
 	"github.com/debricked/cli/internal/sanitize/pm/composer"
+	"github.com/debricked/cli/internal/sanitize/pm/conda"
 	"github.com/debricked/cli/internal/sanitize/pm/godep"
 	"github.com/debricked/cli/internal/sanitize/pm/mix"
 	"github.com/debricked/cli/internal/sanitize/pm/npm"
@@ -44,5 +45,6 @@ func Pms() []IPm {
 		mix.NewPm(),
 		godep.NewPm(),
 		bazel.NewPm(),
+		conda.NewPm(),
 	}
 }

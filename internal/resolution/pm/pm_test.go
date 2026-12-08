@@ -15,6 +15,7 @@ func TestPms(t *testing.T) {
 		"composer",
 		"pub",
 		"swift",
+		"conda",
 	}
 
 	for _, pmName := range pmNames {

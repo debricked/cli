@@ -410,6 +410,37 @@ func TestGetStrictnessLevel(t *testing.T) {
 	}
 }
 
+func TestResolveCondaOnlyWhenLockFileMissing(t *testing.T) {
+	f := testdata.NewFinderMock()
+	groups := file.Groups{}
+	groups.Add(file.Group{ManifestFile: filepath.Join("unlocked", "environment.yml")})
+	groups.Add(file.Group{ManifestFile: filepath.Join("unlocked-yaml", "environment.yaml")})
+	groups.Add(file.Group{
+		ManifestFile: filepath.Join("locked", "environment.yml"),
+		LockFiles:    []string{filepath.Join("locked", "conda-lock.yml")},
+	})
+	f.SetGetGroupsReturnMock(groups, nil)
+
+	r := NewResolver(
+		f,
+		resolutionFile.NewBatchFactory(),
+		strategyTestdata.NewStrategyFactoryMock(),
+		SchedulerMock{},
+	)
+
+	res, err := r.Resolve([]string{"."}, DebrickedOptions{Regenerate: 0})
+	assert.NoError(t, err)
+
+	var resolved []string
+	for _, j := range res.Jobs() {
+		resolved = append(resolved, j.GetFile())
+	}
+	assert.ElementsMatch(t, []string{
+		filepath.Join("unlocked", "environment.yml"),
+		filepath.Join("unlocked-yaml", "environment.yaml"),
+	}, resolved)
+}
+
 func TestShouldGenerateLockPubDepsMissing(t *testing.T) {
 	tmpDir := t.TempDir()
 	manifest := filepath.Join(tmpDir, "pubspec.yaml")
