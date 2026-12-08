@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// #nosec G101 -- fake credentials, the test checks they are removed
 const environmentBefore = `name: acme-secret-project
 prefix: /home/alice/miniconda3/envs/acme
 channels:

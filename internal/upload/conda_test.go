@@ -125,7 +125,7 @@ func TestUploadCondaFiles(t *testing.T) {
 		}
 		// Both files share the same relative path so the service can pair the lock file with its environment.
 		assert.Equal(t, root, p.relativePath)
-		expected, readErr := os.ReadFile(path)
+		expected, readErr := os.ReadFile(path) // #nosec G304 -- path is a fixed test fixture path
 		assert.NoError(t, readErr)
 		assert.Equal(t, expected, p.content)
 	}

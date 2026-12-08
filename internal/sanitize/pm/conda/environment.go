@@ -28,27 +28,35 @@ func sanitizeEnvironment(content []byte, context *util.FileContext) ([]byte, err
 
 			continue
 		}
-		pip := util.YAMLValue(dependency, "pip")
-		if pip == nil || pip.Kind != yaml.SequenceNode {
-			continue
+		if pipEntry, ok := sanitizePipBlock(dependency); ok {
+			sanitizedDependencies = append(sanitizedDependencies, pipEntry)
 		}
-		pipDependencies := []any{}
-		for _, requirement := range pip.Content {
-			if value, isString := util.YAMLString(requirement); isString {
-				if sanitized, ok := sanitizePipRequirement(value); ok {
-					pipDependencies = append(pipDependencies, sanitized)
-				}
-			}
-		}
-		pipEntry := util.NewOrderedObject()
-		pipEntry.Set("pip", pipDependencies)
-		sanitizedDependencies = append(sanitizedDependencies, pipEntry)
 	}
 
 	sanitized := util.NewOrderedObject()
 	sanitized.Set("dependencies", sanitizedDependencies)
 
 	return util.EncodeYAML(sanitized), nil
+}
+
+// sanitizePipBlock sanitizes a nested "pip:" list. ok is false when the entry isn't a pip block.
+func sanitizePipBlock(dependency *yaml.Node) (*util.OrderedObject, bool) {
+	pip := util.YAMLValue(dependency, "pip")
+	if pip == nil || pip.Kind != yaml.SequenceNode {
+		return nil, false
+	}
+	pipDependencies := []any{}
+	for _, requirement := range pip.Content {
+		if value, isString := util.YAMLString(requirement); isString {
+			if sanitized, ok := sanitizePipRequirement(value); ok {
+				pipDependencies = append(pipDependencies, sanitized)
+			}
+		}
+	}
+	pipEntry := util.NewOrderedObject()
+	pipEntry.Set("pip", pipDependencies)
+
+	return pipEntry, true
 }
 
 // sanitizeMatchSpec drops a spec the backend can't name, such as a package URL or a local path.

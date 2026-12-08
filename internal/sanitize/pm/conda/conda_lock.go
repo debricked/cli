@@ -61,24 +61,74 @@ func sanitizeCondaLock(content []byte, context *util.FileContext) ([]byte, error
 	return util.EncodeYAML(sanitized), nil
 }
 
-func sanitizeLockPackage(entry *yaml.Node, context *util.FileContext) (*util.OrderedObject, error) {
-	if entry.Kind != yaml.MappingNode {
-		return nil, util.ErrInvalidFormat
-	}
-	name, hasName := util.YAMLString(util.YAMLValue(entry, "name"))
-	version, hasVersion := util.YAMLString(util.YAMLValue(entry, "version"))
-	manager, _ := util.YAMLString(util.YAMLValue(entry, "manager"))
-	platform, _ := util.YAMLString(util.YAMLValue(entry, "platform"))
-	rawURL, hasURL := util.YAMLString(util.YAMLValue(entry, "url"))
-	dependencies := util.YAMLValue(entry, "dependencies")
-	if !hasName || !packageNameRegex.MatchString(name) || !hasVersion || !hasURL ||
-		(manager != managerConda && manager != managerPip) || !platformRegex.MatchString(platform) ||
-		dependencies == nil || dependencies.Kind != yaml.MappingNode {
-		return nil, util.ErrInvalidFormat
-	}
-	version = util.MaskValue(version)
+// lockPackage holds the fields of a conda-lock package entry that the sanitized copy keeps.
+type lockPackage struct {
+	name, version, manager, platform, url string
+	dependencies                          *yaml.Node
+}
 
-	sanitizedDependencies := util.NewOrderedObject()
+func sanitizeLockPackage(entry *yaml.Node, context *util.FileContext) (*util.OrderedObject, error) {
+	pkg, err := readLockPackage(entry)
+	if err != nil {
+		return nil, err
+	}
+	version := util.MaskValue(pkg.version)
+
+	sanitizedDependencies, err := sanitizeLockDependencies(pkg.dependencies)
+	if err != nil {
+		return nil, err
+	}
+
+	sanitized := util.NewOrderedObject()
+	sanitized.Set("name", pkg.name)
+	sanitized.Set("version", version)
+	sanitized.Set("manager", pkg.manager)
+	sanitized.Set("platform", pkg.platform)
+	sanitized.Set("dependencies", sanitizedDependencies)
+	sanitized.Set("url", maskPackageURL(pkg, version, context))
+	sanitized.Set("category", lockCategory(entry))
+	if build, isString := util.YAMLString(util.YAMLValue(entry, "build")); isString && buildRegex.MatchString(build) {
+		sanitized.Set("build", build)
+	}
+
+	return sanitized, nil
+}
+
+// readLockPackage reads the fields the backend needs and rejects an entry missing any of them.
+func readLockPackage(entry *yaml.Node) (lockPackage, error) {
+	if entry.Kind != yaml.MappingNode {
+		return lockPackage{}, util.ErrInvalidFormat
+	}
+	var pkg lockPackage
+	var hasName, hasVersion, hasURL bool
+	pkg.name, hasName = util.YAMLString(util.YAMLValue(entry, "name"))
+	pkg.version, hasVersion = util.YAMLString(util.YAMLValue(entry, "version"))
+	pkg.url, hasURL = util.YAMLString(util.YAMLValue(entry, "url"))
+	pkg.manager, _ = util.YAMLString(util.YAMLValue(entry, "manager"))
+	pkg.platform, _ = util.YAMLString(util.YAMLValue(entry, "platform"))
+	pkg.dependencies = util.YAMLValue(entry, "dependencies")
+
+	if !hasName || !hasVersion || !hasURL || !packageNameRegex.MatchString(pkg.name) {
+		return lockPackage{}, util.ErrInvalidFormat
+	}
+	if !isKnownManager(pkg.manager) || !platformRegex.MatchString(pkg.platform) {
+		return lockPackage{}, util.ErrInvalidFormat
+	}
+	if pkg.dependencies == nil || pkg.dependencies.Kind != yaml.MappingNode {
+		return lockPackage{}, util.ErrInvalidFormat
+	}
+
+	return pkg, nil
+}
+
+func isKnownManager(manager string) bool {
+	return manager == managerConda || manager == managerPip
+}
+
+// sanitizeLockDependencies keeps dependency names and replaces any constraint that isn't a plain
+// version with "*".
+func sanitizeLockDependencies(dependencies *yaml.Node) (*util.OrderedObject, error) {
+	sanitized := util.NewOrderedObject()
 	var err error
 	util.ForEachYAMLPair(dependencies, func(dependency string, constraint *yaml.Node) {
 		value, isString := util.YAMLString(constraint)
@@ -90,60 +140,73 @@ func sanitizeLockPackage(entry *yaml.Node, context *util.FileContext) (*util.Ord
 		if !util.IsPlainVersion(value) {
 			value = "*"
 		}
-		sanitizedDependencies.Set(dependency, value)
+		sanitized.Set(dependency, value)
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	sanitized := util.NewOrderedObject()
-	sanitized.Set("name", name)
-	sanitized.Set("version", version)
-	sanitized.Set("manager", manager)
-	sanitized.Set("platform", platform)
-	sanitized.Set("dependencies", sanitizedDependencies)
-	if manager == managerConda {
-		sanitized.Set("url", maskCondaURL(rawURL, name, version, context))
-	} else {
-		sanitized.Set("url", maskPipURL(rawURL))
-	}
-	// The backend only tells main from the rest, and other category names can name private extras.
-	if category, _ := util.YAMLString(util.YAMLValue(entry, "category")); category == "main" || category == "" {
-		sanitized.Set("category", "main")
-	} else {
-		sanitized.Set("category", "dev")
-	}
-	if build, isString := util.YAMLString(util.YAMLValue(entry, "build")); isString && buildRegex.MatchString(build) {
-		sanitized.Set("build", build)
+	return sanitized, nil
+}
+
+func maskPackageURL(pkg lockPackage, version string, context *util.FileContext) string {
+	if pkg.manager == managerConda {
+		return maskCondaURL(pkg.url, pkg.name, version, context)
 	}
 
-	return sanitized, nil
+	return maskPipURL(pkg.url)
+}
+
+// lockCategory keeps "main" and turns every other category into "dev": the backend only tells
+// main from the rest, and other category names can name private extras.
+func lockCategory(entry *yaml.Node) string {
+	if category, _ := util.YAMLString(util.YAMLValue(entry, "category")); category == "main" || category == "" {
+		return "main"
+	}
+
+	return "dev"
 }
 
 // maskCondaURL keeps the channel/platform/filename layout the backend reads the channel and build
 // from. Credentials, tokens and query strings are dropped, and a private host or channel is masked.
 func maskCondaURL(rawURL, name, version string, context *util.FileContext) string {
+	fallbackFilename := name + "-" + version + ".conda"
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return "https://" + maskedHost + "/" + name + "-" + version + ".conda"
+		return "https://" + maskedHost + "/" + fallbackFilename
 	}
 
-	segments := strings.FieldsFunc(parsed.Path, func(r rune) bool { return r == '/' })
+	channel, platform, filename, ok := splitCondaURLPath(parsed.Path, fallbackFilename)
+	if !ok {
+		return "https://" + maskedHost + "/" + filename
+	}
+	host, channel := maskCondaHostAndChannel(parsed, channel, context)
+
+	return "https://" + path.Join(host, channel, platform, filename)
+}
+
+// splitCondaURLPath splits a conda package URL path into channel, platform and filename. ok is false
+// when the path has no platform segment before the filename.
+func splitCondaURLPath(urlPath, fallbackFilename string) (channel, platform, filename string, ok bool) {
+	segments := strings.FieldsFunc(urlPath, func(r rune) bool { return r == '/' })
 	// anaconda.org access tokens are passed as a /t/<token>/ prefix.
 	if len(segments) >= 2 && segments[0] == "t" {
 		segments = segments[2:]
 	}
 
-	filename := name + "-" + version + ".conda"
+	filename = fallbackFilename
 	if len(segments) > 0 && filenameRegex.MatchString(segments[len(segments)-1]) {
 		filename = segments[len(segments)-1]
 	}
 	if len(segments) < 2 || !platformRegex.MatchString(segments[len(segments)-2]) {
-		return "https://" + maskedHost + "/" + filename
+		return "", "", filename, false
 	}
 
-	platform := segments[len(segments)-2]
-	channel := strings.Join(segments[:len(segments)-2], "/")
+	return strings.Join(segments[:len(segments)-2], "/"), segments[len(segments)-2], filename, true
+}
+
+// maskCondaHostAndChannel keeps a public host and public channel, and masks anything else.
+func maskCondaHostAndChannel(parsed *url.URL, channel string, context *util.FileContext) (string, string) {
 	publicHost := parsed.Scheme == "https" && parsed.User == nil && publicCondaHosts[parsed.Host]
 	host := maskedHost
 	if publicHost {
@@ -153,7 +216,7 @@ func maskCondaURL(rawURL, name, version string, context *util.FileContext) strin
 		channel = context.ProjectPlaceholder(channel)
 	}
 
-	return "https://" + path.Join(host, channel, platform, filename)
+	return host, channel
 }
 
 // maskPipURL keeps a public PyPI URL without its query, and masks any other source.
