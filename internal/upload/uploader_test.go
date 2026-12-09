@@ -95,6 +95,10 @@ func (mock *debClientMock) Host() string {
 	return "debricked.com"
 }
 
+func (mock *debClientMock) PostOnce(uri string, contentType string, body *bytes.Buffer) (*http.Response, error) {
+	return mock.Post(uri, contentType, body, 0)
+}
+
 func (mock *debClientMock) Post(uri string, _ string, _ *bytes.Buffer, _ int) (*http.Response, error) {
 	res := &http.Response{
 		Status:           "",

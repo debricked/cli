@@ -13,8 +13,8 @@ import (
 
 const (
 	RepositoryFlag = "repository"
-	RequestIDFlag  = "request-id"
 	CveFlag        = "cve"
+	AllFlag        = "all"
 	JsonFlag       = "json"
 
 	FailureExitCode = 1
@@ -22,23 +22,25 @@ const (
 
 var (
 	repository string
-	requestID  string
 	cves       []string
+	all        bool
 	jsonPrint  bool
 )
 
 func NewRemediateCmd(remediator remediation.IRemediator) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remediate [path]",
-		Short: "Apply the fixes of a Debricked fix scan to the local files",
-		Long: `Apply the fixes Debricked computed for a fix scan to the repository in the given path.
+		Short: "Fix vulnerable dependencies in the local files",
+		Long: `Fix vulnerable dependencies in the repository in the given path.
 
-The fixes of the fix scan identified by --request-id are fetched from Debricked, which records a
-pull request for them, and the updated files are written to the working tree of the checked out
-branch. Nothing is committed: review the changes, then commit and push them and open the pull
-request, or discard them with git checkout.
+Debricked computes the dependency updates that fix the given CVEs, or every known vulnerability
+with --all, records a pull request for them and returns the updated files. They are written to
+the working tree of the checked out branch. Nothing is committed: review the changes, then commit
+them (a commit message is suggested) and push them, or discard them with git checkout.
 
-The files to update must have no uncommitted changes, so that none are lost.`,
+The working tree must be clean, as "git status" reports it: no staged, unstaged or untracked
+files. The command stops before contacting Debricked otherwise, so that the fixes are the only
+changes to review. git must be installed.`,
 		Args: cobra.MaximumNArgs(1),
 		PreRun: func(cmd *cobra.Command, _ []string) {
 			_ = viper.BindPFlags(cmd.Flags())
@@ -46,11 +48,11 @@ The files to update must have no uncommitted changes, so that none are lost.`,
 		RunE: RunE(remediator),
 	}
 
-	cmd.Flags().StringVarP(&repository, RepositoryFlag, "r", "", "Repository name. Defaults to the name read from the git remote")
-	cmd.Flags().StringVar(&requestID, RequestIDFlag, "", "ID of the fix scan whose fixes to apply")
-	cmd.Flags().StringSliceVar(&cves, CveFlag, []string{}, "Only apply the fixes for these CVEs. Can be repeated or comma-separated")
+	cmd.Flags().StringVarP(&repository, RepositoryFlag, "r", "", `Repository, "owner/name". Defaults to the name read from the git remote`)
+	cmd.Flags().StringSliceVar(&cves, CveFlag, []string{}, "CVE to fix. Can be repeated or comma-separated")
+	cmd.Flags().BoolVar(&all, AllFlag, false, "Fix every known vulnerability instead of the given CVEs")
 	cmd.Flags().BoolVarP(&jsonPrint, JsonFlag, "j", false, "Print the result as JSON")
-	_ = cmd.MarkFlagRequired(RequestIDFlag)
+	cmd.MarkFlagsMutuallyExclusive(CveFlag, AllFlag)
 
 	return cmd
 }
@@ -64,8 +66,8 @@ func RunE(remediator remediation.IRemediator) func(*cobra.Command, []string) err
 		result, err := remediator.Remediate(remediation.Options{
 			RootPath:   path,
 			Repository: viper.GetString(RepositoryFlag),
-			RequestID:  viper.GetString(RequestIDFlag),
 			CVEs:       viper.GetStringSlice(CveFlag),
+			All:        viper.GetBool(AllFlag),
 		})
 		if err != nil {
 			cmd.SilenceUsage = true
@@ -88,20 +90,25 @@ func printResult(out io.Writer, result remediation.Result, asJson bool) error {
 		return err
 	}
 
-	for _, fix := range result.Fixes {
-		_, _ = fmt.Fprintf(out, "%s %s -> %s (%s)\n", fix.Package, fix.CurrentVersion, fix.FixedVersion, fix.CVE)
-	}
 	if len(result.UpdatedFiles) == 0 {
 		_, _ = fmt.Fprintln(out, "No files to update")
 	} else {
+		if result.RecommendedVersion != "" {
+			_, _ = fmt.Fprintf(out, "Recommended version: %s\n", result.RecommendedVersion)
+		}
 		_, _ = fmt.Fprintln(out, "Updated files:")
 		for _, path := range result.UpdatedFiles {
 			_, _ = fmt.Fprintf(out, "  %s\n", path)
 		}
 	}
-	_, _ = fmt.Fprintf(out, "PR #%d created in backend\n", result.PullRequestID)
+	if result.PullRequestID > 0 {
+		_, _ = fmt.Fprintf(out, "PR #%d created in backend\n", result.PullRequestID)
+	}
 	if len(result.UpdatedFiles) > 0 {
 		_, _ = fmt.Fprintln(out, "Review the changes, then commit and push them, or discard them with git checkout")
+		if result.CommitMessage != "" {
+			_, _ = fmt.Fprintf(out, "Suggested commit message:\n\n%s\n", result.CommitMessage)
+		}
 	}
 
 	return nil

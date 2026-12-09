@@ -1,77 +1,79 @@
-// Package remediation fetches the fixes Debricked computed for a fix scan and writes them to the
-// local files. The user reviews the changes, then commits them and opens the pull request.
+// Package remediation gets the fixes Debricked computes for a repository's vulnerabilities and
+// writes them to the local files. The user reviews the changes, then commits and pushes them.
 package remediation
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/debricked/cli/internal/client"
 	"github.com/debricked/cli/internal/git"
-	goGit "github.com/go-git/go-git/v5"
 )
 
-// RemediateUri is provisional until the backend's contract is final.
-const RemediateUri = "/api/1.0/open/remediate"
+const RemediateUri = "/api/1.0/cli/v1/remediate"
 
-const (
-	modeCreateDirectly = "create_directly"
-	maxErrorBodyLength = 300
-)
+const maxErrorBodyLength = 300
+
+// maxListedChanges caps how many changed files an error lists.
+const maxListedChanges = 10
 
 var (
 	ErrRequest         = errors.New("the remediation request failed")
 	ErrInvalidResponse = errors.New("the remediation response is invalid")
-	ErrUncommitted     = errors.New("files to update have uncommitted changes")
-	ErrNoRequestID     = errors.New("a request ID is required")
+	ErrUncommitted     = errors.New("the repository has uncommitted changes")
+	ErrNoGit           = errors.New("git was not found")
+	ErrNoTarget        = errors.New("set the CVEs to fix with --cve, or fix every vulnerability with --all")
+	ErrBothTargets     = errors.New("--all fixes every vulnerability, so it cannot be combined with --cve")
 )
 
 type Options struct {
 	// RootPath is the repository root. It defaults to the working directory.
 	RootPath string
-	// Repository defaults to the name read from the git remote.
+	// Repository is "owner/name". It defaults to the name read from the git remote.
 	Repository string
-	RequestID  string
-	// CVEs, if set, limit the fixes to these vulnerabilities.
-	CVEs []string
+	CVEs       []string
+	// All fixes every known vulnerability instead of CVEs.
+	All bool
 }
 
-// Fix is one vulnerability fix and the files it changes.
-type Fix struct {
-	CVE            string   `json:"cve"`
-	Package        string   `json:"package"`
-	CurrentVersion string   `json:"currentVersion"`
-	FixedVersion   string   `json:"fixedVersion"`
-	Files          []string `json:"files"`
-}
-
-// File is the updated content of a file, with every fix applied.
+// File is the new contents of a file.
 type File struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Path     string `json:"path"`
+	Contents string `json:"contents"`
+}
+
+type request struct {
+	Owner      string `json:"owner"`
+	Repo       string `json:"repo"`
+	CVEs       string `json:"cves,omitempty"`
+	ResolveAll bool   `json:"resolveAll"`
 }
 
 type response struct {
-	RequestID     string `json:"requestId"`
-	PullRequestID int    `json:"pullRequestId"`
-	Status        string `json:"status"`
-	Fixes         []Fix  `json:"fixes"`
-	Files         []File `json:"files"`
+	Success            bool     `json:"success"`
+	RecommendedVersion string   `json:"recommendedVersion"`
+	UpdatedFiles       []File   `json:"updatedFiles"`
+	CommitMessage      string   `json:"commitMessage"`
+	PullRequestID      int      `json:"pullRequestId"`
+	Error              string   `json:"error"`
+	Errors             []string `json:"errors"`
 }
 
 type Result struct {
-	Repository    string `json:"repository"`
-	RequestID     string `json:"requestId"`
-	PullRequestID int    `json:"pullRequestId"`
-	Status        string `json:"status"`
-	Fixes         []Fix  `json:"fixes"`
+	Repository         string `json:"repository"`
+	PullRequestID      int    `json:"pullRequestId"`
+	RecommendedVersion string `json:"recommendedVersion"`
+	// CommitMessage is the commit message the backend suggests for the changes.
+	CommitMessage string `json:"commitMessage"`
 	// UpdatedFiles are the paths written, relative to the repository root.
 	UpdatedFiles []string `json:"updatedFiles"`
 }
@@ -85,9 +87,19 @@ type Remediator struct {
 }
 
 func (r Remediator) Remediate(options Options) (Result, error) {
-	if options.RequestID == "" {
-		return Result{}, ErrNoRequestID
+	cves := []string{}
+	for _, cve := range options.CVEs {
+		if cve = strings.TrimSpace(cve); cve != "" {
+			cves = append(cves, cve)
+		}
 	}
+	switch {
+	case options.All && len(cves) > 0:
+		return Result{}, ErrBothTargets
+	case !options.All && len(cves) == 0:
+		return Result{}, ErrNoTarget
+	}
+
 	rootPath := options.RootPath
 	if rootPath == "" {
 		rootPath = "."
@@ -96,50 +108,55 @@ func (r Remediator) Remediate(options Options) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("no git repository at %s. Run the command from the repository root. %w", rootPath, err)
 	}
+	// Checked before the request, as the backend records a pull request for every one.
+	changed, err := gitStatus(rootPath)
+	if err != nil {
+		return Result{}, err
+	}
+	if err = checkClean(changed); err != nil {
+		return Result{}, err
+	}
 	repository := options.Repository
 	if repository == "" {
 		if repository, err = git.FindRepositoryName(repo, rootPath); err != nil {
 			return Result{}, fmt.Errorf("failed to find the repository name. Set it with --repository. %w", err)
 		}
 	}
+	slash := strings.LastIndex(repository, "/")
+	if slash <= 0 || slash == len(repository)-1 {
+		return Result{}, fmt.Errorf("invalid repository %q. Use the form owner/name", repository)
+	}
 
-	reply, err := r.fetch(repository, options)
+	reply, err := r.fetch(request{
+		Owner:      repository[:slash],
+		Repo:       repository[slash+1:],
+		CVEs:       strings.Join(cves, ","),
+		ResolveAll: options.All,
+	})
 	if err != nil {
 		return Result{}, err
 	}
 	result := Result{
-		Repository:    repository,
-		RequestID:     reply.RequestID,
-		PullRequestID: reply.PullRequestID,
-		Status:        reply.Status,
-		Fixes:         reply.Fixes,
-		UpdatedFiles:  []string{},
+		Repository:         repository,
+		PullRequestID:      reply.PullRequestID,
+		RecommendedVersion: reply.RecommendedVersion,
+		CommitMessage:      reply.CommitMessage,
+		UpdatedFiles:       []string{},
 	}
-	if result.Fixes == nil {
-		result.Fixes = []Fix{}
-	}
-	if err = checkPaths(reply.Files); err != nil {
+	if err = checkPaths(reply.UpdatedFiles); err != nil {
 		return result, err
 	}
-	if err = checkCommitted(repo, reply.Files); err != nil {
-		return result, err
-	}
-	result.UpdatedFiles, err = write(rootPath, reply.Files)
+	result.UpdatedFiles, err = write(rootPath, reply.UpdatedFiles)
 
 	return result, err
 }
 
-func (r Remediator) fetch(repository string, options Options) (response, error) {
-	query := url.Values{
-		"repo":      {repository},
-		"mode":      {modeCreateDirectly},
-		"requestId": {options.RequestID},
+func (r Remediator) fetch(body request) (response, error) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return response{}, err
 	}
-	if len(options.CVEs) > 0 {
-		query.Set("cves", strings.Join(options.CVEs, ","))
-	}
-
-	res, err := r.DebClient.Get(RemediateUri+"?"+query.Encode(), "application/json")
+	res, err := r.DebClient.PostOnce(RemediateUri, "application/json", bytes.NewBuffer(encoded))
 	if err != nil {
 		return response{}, fmt.Errorf("%w. %w", ErrRequest, err)
 	}
@@ -148,16 +165,22 @@ func (r Remediator) fetch(repository string, options Options) (response, error) 
 	if err != nil {
 		return response{}, fmt.Errorf("%w. %w", ErrRequest, err)
 	}
-	if res.StatusCode != http.StatusOK {
-		return response{}, fmt.Errorf("%w. Status code %d. %s", ErrRequest, res.StatusCode, truncate(string(content), maxErrorBodyLength))
-	}
 
 	var reply response
-	if err = json.Unmarshal(content, &reply); err != nil {
-		return response{}, fmt.Errorf("%w. %w", ErrInvalidResponse, err)
+	parseErr := json.Unmarshal(content, &reply)
+	succeeded := res.StatusCode == http.StatusOK || res.StatusCode == http.StatusCreated
+	switch {
+	case succeeded && parseErr != nil:
+		return response{}, fmt.Errorf("%w. %w", ErrInvalidResponse, parseErr)
+	case succeeded && reply.Success:
+		return reply, nil
+	case parseErr == nil && reply.Error != "":
+		return response{}, fmt.Errorf("%w. %s", ErrRequest, reply.Error)
+	case parseErr == nil && len(reply.Errors) > 0:
+		return response{}, fmt.Errorf("%w. %s", ErrRequest, strings.Join(reply.Errors, ". "))
 	}
 
-	return reply, nil
+	return response{}, fmt.Errorf("%w. Status code %d. %s", ErrRequest, res.StatusCode, truncate(string(content), maxErrorBodyLength))
 }
 
 // checkPaths rejects paths outside the repository, inside .git, or listed twice, so that a
@@ -179,32 +202,55 @@ func checkPaths(files []File) error {
 	return nil
 }
 
-// checkCommitted makes sure no file to write has local changes, which writing would lose.
-func checkCommitted(repo *goGit.Repository, files []File) error {
-	if len(files) == 0 {
-		return nil
+// gitStatus lists what git status reports: staged, unstaged and untracked files, not ignored ones.
+// The git binary is required, as go-git's status differs from it for line endings, global
+// ignore files and submodules.
+func gitStatus(rootPath string) ([]string, error) {
+	if _, err := exec.LookPath("git"); err != nil {
+		return nil, fmt.Errorf("%w. Install git: it is needed to check that the working tree is clean", ErrNoGit)
 	}
-	worktree, err := repo.Worktree()
+	command := exec.Command("git", "status", "--porcelain=v1", "-z")
+	command.Dir = rootPath
+	command.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	output, err := command.Output()
 	if err != nil {
-		return err
-	}
-	status, err := worktree.Status()
-	if err != nil {
-		return err
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			err = fmt.Errorf("%w. %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
+
+		return nil, fmt.Errorf("failed to read the git status. %w", err)
 	}
 
-	dirty := []string{}
-	for _, file := range files {
-		fileStatus, found := status[filepath.ToSlash(filepath.Clean(filepath.FromSlash(file.Path)))]
-		if found && (fileStatus.Staging != goGit.Unmodified || fileStatus.Worktree != goGit.Unmodified) {
-			dirty = append(dirty, file.Path)
+	changed := []string{}
+	entries := strings.Split(string(output), "\x00")
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
+		if len(entry) < 4 {
+			continue
+		}
+		changed = append(changed, entry[3:])
+		// A rename or copy is followed by its original path.
+		if entry[0] == 'R' || entry[0] == 'C' {
+			i++
 		}
 	}
-	if len(dirty) > 0 {
-		return fmt.Errorf("%w: %s. Commit or stash them, then run the command again", ErrUncommitted, strings.Join(dirty, ", "))
+
+	return changed, nil
+}
+
+func checkClean(changed []string) error {
+	if len(changed) == 0 {
+		return nil
 	}
 
-	return nil
+	sort.Strings(changed)
+	listed := strings.Join(changed, ", ")
+	if len(changed) > maxListedChanges {
+		listed = fmt.Sprintf("%s and %d more", strings.Join(changed[:maxListedChanges], ", "), len(changed)-maxListedChanges)
+	}
+
+	return fmt.Errorf("%w: %s. Commit, stash or remove them, then run the command again", ErrUncommitted, listed)
 }
 
 // write writes the files through an os.Root, which also refuses symlinks leading out of rootPath.
@@ -227,7 +273,7 @@ func write(rootPath string, files []File) ([]string, error) {
 				return written, writeError(file.Path, written, err)
 			}
 		}
-		if err = root.WriteFile(local, []byte(file.Content), mode); err != nil {
+		if err = root.WriteFile(local, []byte(file.Contents), mode); err != nil {
 			return written, writeError(file.Path, written, err)
 		}
 		written = append(written, file.Path)

@@ -29,6 +29,10 @@ func (mock *debClientMock) Post(_ string, _ string, _ *bytes.Buffer, _ int) (*ht
 	return &http.Response{}, nil
 }
 
+func (mock *debClientMock) PostOnce(_ string, _ string, _ *bytes.Buffer) (*http.Response, error) {
+	return &http.Response{}, nil
+}
+
 var authorized bool
 
 func (mock *debClientMock) Get(_ string, _ string) (*http.Response, error) {

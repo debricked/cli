@@ -2,13 +2,15 @@ package remediation
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -21,24 +23,35 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// fakeClient answers GET requests with one response and records the URIs.
+// fakeClient answers POST requests with one response and records the request bodies.
 type fakeClient struct {
 	status int
 	body   string
 	err    error
 	uris   []string
+	bodies []map[string]any
 }
 
-func (c *fakeClient) Get(uri string, _ string) (*http.Response, error) {
+func (c *fakeClient) PostOnce(uri string, contentType string, body *bytes.Buffer) (*http.Response, error) {
 	c.uris = append(c.uris, uri)
+	var decoded map[string]any
+	if contentType == "application/json" {
+		_ = json.Unmarshal(body.Bytes(), &decoded)
+	}
+	c.bodies = append(c.bodies, decoded)
 	if c.err != nil {
 		return nil, c.err
 	}
 
 	return &http.Response{StatusCode: c.status, Body: io.NopCloser(strings.NewReader(c.body))}, nil
 }
+
+// Post is not used: a retried request could record the pull request twice.
 func (c *fakeClient) Post(string, string, *bytes.Buffer, int) (*http.Response, error) {
-	return nil, errors.New("unexpected POST")
+	return nil, errors.New("unexpected retried POST")
+}
+func (c *fakeClient) Get(string, string) (*http.Response, error) {
+	return nil, errors.New("unexpected GET")
 }
 func (c *fakeClient) SetAccessToken(*string)             {}
 func (c *fakeClient) IsEnterpriseCustomer(bool) bool     { return true }
@@ -46,17 +59,18 @@ func (c *fakeClient) Host() string                       { return "https://debri
 func (c *fakeClient) Authenticator() auth.IAuthenticator { return nil }
 
 const okBody = `{
-  "requestId": "abc123",
-  "pullRequestId": 123,
-  "status": "STARTED",
-  "fixes": [{"cve": "CVE-2021-23337", "package": "lodash", "currentVersion": "4.17.20", "fixedVersion": "4.17.21", "files": ["web/package.json", "web/package-lock.json"]}],
-  "files": [
-    {"path": "web/package.json", "content": "{\"lodash\":\"4.17.21\"}\n"},
-    {"path": "web/package-lock.json", "content": "{\"lock\":2}\n"}
-  ]
+  "success": true,
+  "recommendedVersion": "4.17.21",
+  "updatedFiles": [
+    {"path": "web/package.json", "contents": "{\"lodash\":\"4.17.21\"}\n"},
+    {"path": "web/package-lock.json", "contents": "{\"lock\":2}\n"}
+  ],
+  "commitMessage": "chore: bump lodash to 4.17.21 to fix CVE-2021-23337",
+  "pullRequestId": 42,
+  "executionTimeMs": 250
 }`
 
-// newRepository commits web/package.json and web/package-lock.json in a new repository.
+// newRepository commits web/package.json, web/package-lock.json and web/other.txt in a new repository.
 func newRepository(t *testing.T) (string, *goGit.Repository) {
 	t.Helper()
 	dir := t.TempDir()
@@ -65,6 +79,7 @@ func newRepository(t *testing.T) (string, *goGit.Repository) {
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "web"), 0750))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package.json"), []byte("{\"lodash\":\"4.17.20\"}\n"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package-lock.json"), []byte("{\"lock\":1}\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "other.txt"), []byte("unrelated\n"), 0600))
 	worktree, err := repo.Worktree()
 	require.NoError(t, err)
 	_, err = worktree.Add("web")
@@ -88,15 +103,17 @@ func TestRemediateWritesTheFiles(t *testing.T) {
 	debClient := &fakeClient{status: http.StatusOK, body: okBody}
 
 	result, err := Remediator{DebClient: debClient}.Remediate(Options{
-		RootPath: dir, Repository: "acme/app", RequestID: "abc123", CVEs: []string{"CVE-2021-23337", "CVE-2021-1"},
+		RootPath: dir, Repository: "acme/app", CVEs: []string{"CVE-2021-23337", " CVE-2021-1 ", ""},
 	})
 
 	require.NoError(t, err)
-	assert.Equal(t, 123, result.PullRequestID)
-	assert.Equal(t, "STARTED", result.Status)
-	assert.Equal(t, "acme/app", result.Repository)
-	assert.Equal(t, []string{"web/package.json", "web/package-lock.json"}, result.UpdatedFiles)
-	assert.Equal(t, "lodash", result.Fixes[0].Package)
+	assert.Equal(t, Result{
+		Repository:         "acme/app",
+		PullRequestID:      42,
+		RecommendedVersion: "4.17.21",
+		CommitMessage:      "chore: bump lodash to 4.17.21 to fix CVE-2021-23337",
+		UpdatedFiles:       []string{"web/package.json", "web/package-lock.json"},
+	}, result)
 	assert.Equal(t, "{\"lodash\":\"4.17.21\"}\n", read(t, dir, "web/package.json"))
 	assert.Equal(t, "{\"lock\":2}\n", read(t, dir, "web/package-lock.json"))
 	info, err := os.Stat(filepath.Join(dir, "web", "package.json"))
@@ -106,62 +123,164 @@ func TestRemediateWritesTheFiles(t *testing.T) {
 		assert.Equal(t, os.FileMode(0600), info.Mode().Perm(), "the file mode is kept")
 	}
 
-	require.Len(t, debClient.uris, 1)
-	uri, err := url.Parse(debClient.uris[0])
-	require.NoError(t, err)
-	assert.Equal(t, RemediateUri, uri.Path)
-	assert.Equal(t, url.Values{
-		"repo":      {"acme/app"},
-		"mode":      {"create_directly"},
-		"requestId": {"abc123"},
-		"cves":      {"CVE-2021-23337,CVE-2021-1"},
-	}, uri.Query())
+	assert.Equal(t, []string{RemediateUri}, debClient.uris)
+	assert.Equal(t, map[string]any{
+		"owner":      "acme",
+		"repo":       "app",
+		"cves":       "CVE-2021-23337,CVE-2021-1",
+		"resolveAll": false,
+	}, debClient.bodies[0])
 }
 
-func TestRemediateReadsTheRepositoryFromTheRemote(t *testing.T) {
+func TestRemediateAllReadsTheRepositoryFromTheRemote(t *testing.T) {
 	dir, repo := newRepository(t)
-	_, err := repo.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{"https://github.com/acme/app.git"}})
+	_, err := repo.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{"https://gitlab.com/group/sub/app.git"}})
 	require.NoError(t, err)
-	debClient := &fakeClient{status: http.StatusOK, body: `{"pullRequestId": 1}`}
+	debClient := &fakeClient{status: http.StatusCreated, body: `{"success": true, "updatedFiles": [], "pullRequestId": 1}`}
 
-	result, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, RequestID: "abc123"})
+	result, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, All: true})
 
 	require.NoError(t, err)
-	assert.Equal(t, "acme/app", result.Repository)
-	assert.Contains(t, debClient.uris[0], "repo=acme%2Fapp")
-	assert.NotContains(t, debClient.uris[0], "cves=")
+	assert.Equal(t, "group/sub/app", result.Repository)
+	assert.Equal(t, map[string]any{"owner": "group/sub", "repo": "app", "resolveAll": true}, debClient.bodies[0])
 	assert.Empty(t, result.UpdatedFiles)
 }
 
-func TestRemediateNeedsARequestID(t *testing.T) {
+func TestRemediateNeedsCVEsOrAll(t *testing.T) {
 	debClient := &fakeClient{}
+	remediator := Remediator{DebClient: debClient}
 
-	_, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: t.TempDir(), Repository: "acme/app"})
+	_, err := remediator.Remediate(Options{Repository: "acme/app", CVEs: []string{" ", ""}})
+	assert.ErrorIs(t, err, ErrNoTarget)
 
-	assert.ErrorIs(t, err, ErrNoRequestID)
+	_, err = remediator.Remediate(Options{Repository: "acme/app", CVEs: []string{"CVE-2021-1"}, All: true})
+	assert.ErrorIs(t, err, ErrBothTargets)
 	assert.Empty(t, debClient.uris)
 }
 
-func TestRemediateRefusesUncommittedFiles(t *testing.T) {
+func TestRemediateNeedsOwnerAndName(t *testing.T) {
 	dir, _ := newRepository(t)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package-lock.json"), []byte("local edit\n"), 0600))
+	for _, repository := range []string{"app", "/app", "acme/"} {
+		debClient := &fakeClient{}
 
-	result, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: okBody}}.Remediate(Options{RootPath: dir, Repository: "acme/app", RequestID: "abc123"})
+		_, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, Repository: repository, All: true})
 
-	assert.ErrorIs(t, err, ErrUncommitted)
-	assert.ErrorContains(t, err, "web/package-lock.json")
-	assert.Equal(t, 123, result.PullRequestID, "the pull request ID is still reported")
-	assert.Equal(t, "{\"lodash\":\"4.17.20\"}\n", read(t, dir, "web/package.json"), "nothing is written")
-	assert.Equal(t, "local edit\n", read(t, dir, "web/package-lock.json"))
+		assert.ErrorContains(t, err, "Use the form owner/name", repository)
+		assert.Empty(t, debClient.uris)
+	}
+}
+
+func TestRemediateStopsOnUncommittedChanges(t *testing.T) {
+	cases := map[string]func(t *testing.T, dir string, repo *goGit.Repository){
+		"modified file the fixes do not touch": func(t *testing.T, dir string, _ *goGit.Repository) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "other.txt"), []byte("edited\n"), 0600))
+		},
+		"modified file the fixes update": func(t *testing.T, dir string, _ *goGit.Repository) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package-lock.json"), []byte("local edit\n"), 0600))
+		},
+		"staged new file": func(t *testing.T, dir string, repo *goGit.Repository) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0600))
+			worktree, err := repo.Worktree()
+			require.NoError(t, err)
+			_, err = worktree.Add("new.txt")
+			require.NoError(t, err)
+		},
+		"deleted file": func(t *testing.T, dir string, _ *goGit.Repository) {
+			require.NoError(t, os.Remove(filepath.Join(dir, "web", "other.txt")))
+		},
+		"untracked file": func(t *testing.T, dir string, _ *goGit.Repository) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "debricked.fingerprints.txt"), []byte("x\n"), 0600))
+		},
+	}
+
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir, repo := newRepository(t)
+			change(t, dir, repo)
+			debClient := &fakeClient{status: http.StatusOK, body: okBody}
+
+			result, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+			assert.ErrorIs(t, err, ErrUncommitted)
+			assert.ErrorContains(t, err, "Commit, stash or remove them")
+			assert.Empty(t, debClient.uris, "Debricked is not contacted, so no pull request is recorded")
+			assert.Equal(t, Result{}, result)
+			assert.Equal(t, "{\"lodash\":\"4.17.20\"}\n", read(t, dir, "web/package.json"), "nothing is written")
+		})
+	}
+}
+
+func TestRemediateListsAtMostTenChangedFiles(t *testing.T) {
+	dir, repo := newRepository(t)
+	worktree, err := repo.Worktree()
+	require.NoError(t, err)
+	for i := 0; i < 12; i++ {
+		name := fmt.Sprintf("file%02d.txt", i)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x\n"), 0600))
+		_, err = worktree.Add(name)
+		require.NoError(t, err)
+	}
+
+	_, err = Remediator{DebClient: &fakeClient{}}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+	assert.ErrorContains(t, err, "file00.txt, file01.txt")
+	assert.ErrorContains(t, err, "file09.txt and 2 more")
+	assert.NotContains(t, err.Error(), "file10.txt")
+}
+
+func TestRemediateAllowsIgnoredFiles(t *testing.T) {
+	dir, _ := newRepository(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".git", "info"), 0750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "info", "exclude"), []byte("*.log\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "debug.log"), []byte("x\n"), 0600))
+	debClient := &fakeClient{status: http.StatusOK, body: okBody}
+
+	result, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+	require.NoError(t, err)
+	assert.Len(t, result.UpdatedFiles, 2)
+}
+
+func TestChangedFiles(t *testing.T) {
+	dir, repo := newRepository(t)
+	worktree, err := repo.Worktree()
+	require.NoError(t, err)
+	_, err = worktree.Move("web/other.txt", "web/renamed.txt")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package.json"), []byte("edited\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "new file.txt"), []byte("x\n"), 0600))
+
+	fromGit, err := gitStatus(dir)
+	require.NoError(t, err)
+
+	sort.Strings(fromGit)
+	assert.Equal(t, []string{"new file.txt", "web/package.json", "web/renamed.txt"}, fromGit, "a rename is listed once, by its new path")
+}
+
+func TestRemediateNeedsGit(t *testing.T) {
+	dir, _ := newRepository(t)
+	t.Setenv("PATH", t.TempDir())
+	debClient := &fakeClient{status: http.StatusOK, body: okBody}
+
+	_, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+	assert.ErrorIs(t, err, ErrNoGit)
+	assert.Empty(t, debClient.uris)
+}
+
+func TestGitStatusOutsideARepository(t *testing.T) {
+	_, err := gitStatus(t.TempDir())
+
+	assert.ErrorContains(t, err, "failed to read the git status")
 }
 
 func TestRemediateRejectsUnsafePaths(t *testing.T) {
 	for _, path := range []string{"../outside.json", "/etc/passwd", ".git/config", "web/../../outside.json", ""} {
 		t.Run(path, func(t *testing.T) {
 			dir, _ := newRepository(t)
-			body := `{"files": [{"path": "web/package.json", "content": "x"}, {"path": "` + path + `", "content": "x"}]}`
+			body := `{"success": true, "updatedFiles": [{"path": "web/package.json", "contents": "x"}, {"path": "` + path + `", "contents": "x"}]}`
 
-			_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", RequestID: "abc123"})
+			_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
 
 			assert.ErrorIs(t, err, ErrInvalidResponse)
 			assert.Equal(t, "{\"lodash\":\"4.17.20\"}\n", read(t, dir, "web/package.json"), "nothing is written")
@@ -171,9 +290,9 @@ func TestRemediateRejectsUnsafePaths(t *testing.T) {
 
 func TestRemediateRejectsDuplicatePaths(t *testing.T) {
 	dir, _ := newRepository(t)
-	body := `{"files": [{"path": "web/package.json", "content": "a"}, {"path": "web/./package.json", "content": "b"}]}`
+	body := `{"success": true, "updatedFiles": [{"path": "web/package.json", "contents": "a"}, {"path": "web/./package.json", "contents": "b"}]}`
 
-	_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", RequestID: "abc123"})
+	_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
 
 	assert.ErrorIs(t, err, ErrInvalidResponse)
 	assert.ErrorContains(t, err, "listed twice")
@@ -185,9 +304,9 @@ func TestRemediateDoesNotFollowSymlinksOutOfTheRepository(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Skipf("cannot create symlinks here: %s", err)
 	}
-	body := `{"files": [{"path": "link/package.json", "content": "x"}]}`
+	body := `{"success": true, "updatedFiles": [{"path": "link/package.json", "contents": "x"}]}`
 
-	_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", RequestID: "abc123"})
+	_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
 
 	assert.Error(t, err)
 	assert.NoFileExists(t, filepath.Join(outside, "package.json"))
@@ -195,22 +314,50 @@ func TestRemediateDoesNotFollowSymlinksOutOfTheRepository(t *testing.T) {
 
 func TestRemediateRequestErrors(t *testing.T) {
 	dir, _ := newRepository(t)
-	options := Options{RootPath: dir, Repository: "acme/app", RequestID: "abc123"}
+	options := Options{RootPath: dir, Repository: "acme/app", CVEs: []string{"CVE-2021-1"}}
+	cases := map[string]struct {
+		client  *fakeClient
+		wantErr error
+		wantMsg string
+	}{
+		"repository not found": {
+			client:  &fakeClient{status: http.StatusBadRequest, body: `{"success": false, "error": "Repository acme/app not found", "executionTimeMs": 15}`},
+			wantErr: ErrRequest, wantMsg: "Repository acme/app not found",
+		},
+		"validation": {
+			client:  &fakeClient{status: http.StatusBadRequest, body: `{"errors": ["owner is required", "repo is required"]}`},
+			wantErr: ErrRequest, wantMsg: "owner is required. repo is required",
+		},
+		"success false with 200": {
+			client:  &fakeClient{status: http.StatusOK, body: `{"success": false, "error": "No safe version available for all vulnerabilities"}`},
+			wantErr: ErrRequest, wantMsg: "No safe version available",
+		},
+		"server error": {
+			client:  &fakeClient{status: http.StatusInternalServerError, body: `<html>oops</html>`},
+			wantErr: ErrRequest, wantMsg: "Status code 500. <html>oops</html>",
+		},
+		"no response": {
+			client:  &fakeClient{err: errors.New("no response")},
+			wantErr: ErrRequest, wantMsg: "no response",
+		},
+		"malformed success": {
+			client:  &fakeClient{status: http.StatusOK, body: "<html>"},
+			wantErr: ErrInvalidResponse,
+		},
+	}
 
-	_, err := Remediator{DebClient: &fakeClient{status: http.StatusNotFound, body: `{"message":"unknown request ID"}`}}.Remediate(options)
-	assert.ErrorIs(t, err, ErrRequest)
-	assert.ErrorContains(t, err, "Status code 404")
-	assert.ErrorContains(t, err, "unknown request ID")
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Remediator{DebClient: c.client}.Remediate(options)
 
-	_, err = Remediator{DebClient: &fakeClient{err: errors.New("no response")}}.Remediate(options)
-	assert.ErrorIs(t, err, ErrRequest)
-
-	_, err = Remediator{DebClient: &fakeClient{status: http.StatusOK, body: "<html>"}}.Remediate(options)
-	assert.ErrorIs(t, err, ErrInvalidResponse)
+			assert.ErrorIs(t, err, c.wantErr)
+			assert.ErrorContains(t, err, c.wantMsg)
+		})
+	}
 }
 
 func TestRemediateOutsideARepository(t *testing.T) {
-	_, err := Remediator{DebClient: &fakeClient{}}.Remediate(Options{RootPath: t.TempDir(), RequestID: "abc123"})
+	_, err := Remediator{DebClient: &fakeClient{}}.Remediate(Options{RootPath: t.TempDir(), All: true})
 
 	assert.ErrorContains(t, err, "no git repository")
 }
