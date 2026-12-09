@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -61,9 +62,9 @@ func newRepository(t *testing.T) (string, *goGit.Repository) {
 	dir := t.TempDir()
 	repo, err := goGit.PlainInit(dir, false)
 	require.NoError(t, err)
-	require.NoError(t, os.MkdirAll(filepath.Join(dir, "web"), 0755))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "web"), 0750))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package.json"), []byte("{\"lodash\":\"4.17.20\"}\n"), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package-lock.json"), []byte("{\"lock\":1}\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package-lock.json"), []byte("{\"lock\":1}\n"), 0600))
 	worktree, err := repo.Worktree()
 	require.NoError(t, err)
 	_, err = worktree.Add("web")
@@ -76,7 +77,7 @@ func newRepository(t *testing.T) (string, *goGit.Repository) {
 
 func read(t *testing.T, dir string, path string) string {
 	t.Helper()
-	content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(path)))
+	content, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(path))) //nolint:gosec // test reads files it created
 	require.NoError(t, err)
 
 	return string(content)
@@ -100,7 +101,10 @@ func TestRemediateWritesTheFiles(t *testing.T) {
 	assert.Equal(t, "{\"lock\":2}\n", read(t, dir, "web/package-lock.json"))
 	info, err := os.Stat(filepath.Join(dir, "web", "package.json"))
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0600), info.Mode().Perm(), "the file mode is kept")
+	// Windows has no Unix permission bits.
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0600), info.Mode().Perm(), "the file mode is kept")
+	}
 
 	require.Len(t, debClient.uris, 1)
 	uri, err := url.Parse(debClient.uris[0])
@@ -140,7 +144,7 @@ func TestRemediateNeedsARequestID(t *testing.T) {
 
 func TestRemediateRefusesUncommittedFiles(t *testing.T) {
 	dir, _ := newRepository(t)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package-lock.json"), []byte("local edit\n"), 0644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package-lock.json"), []byte("local edit\n"), 0600))
 
 	result, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: okBody}}.Remediate(Options{RootPath: dir, Repository: "acme/app", RequestID: "abc123"})
 
@@ -178,7 +182,9 @@ func TestRemediateRejectsDuplicatePaths(t *testing.T) {
 func TestRemediateDoesNotFollowSymlinksOutOfTheRepository(t *testing.T) {
 	dir, _ := newRepository(t)
 	outside := t.TempDir()
-	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "link")))
+	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
+		t.Skipf("cannot create symlinks here: %s", err)
+	}
 	body := `{"files": [{"path": "link/package.json", "content": "x"}]}`
 
 	_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", RequestID: "abc123"})
