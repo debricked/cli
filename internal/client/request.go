@@ -48,6 +48,27 @@ func post(uri string, debClient *DebClient, contentType string, body *bytes.Buff
 	return interpret(res, req, debClient, retry)
 }
 
+// postOnce is post without retries on server errors, which could repeat the request's side effect.
+// A request rejected as unauthorized is still sent again once re-authenticated.
+func postOnce(uri string, debClient *DebClient, contentType string, body *bytes.Buffer, retry bool) (*http.Response, error) {
+	request, err := newRequest("POST", *debClient.host+uri, debClient.jwtToken, "application/json", body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Add("Content-Type", contentType)
+	request = request.WithContext(withoutRetry(request.Context()))
+
+	res, err := debClient.httpClient.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	req := func() (*http.Response, error) {
+		return postOnce(uri, debClient, contentType, body, false)
+	}
+
+	return interpret(res, req, debClient, retry)
+}
+
 func postWithTimeout(uri string, debClient *DebClient, contentType string, body *bytes.Buffer, retry bool, timeout int) (*http.Response, error) {
 	request, err := newRequest("POST", *debClient.host+uri, debClient.jwtToken, "application/json", body)
 	if err != nil {
