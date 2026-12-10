@@ -322,6 +322,51 @@ sentencepiece<0.2.2
 	assert.NoFileExists(t, filepath.Join(result.OutputDir, "uv/pyproject.toml"))
 }
 
+func TestSanitizeCondaEnvironmentAndLockFiles(t *testing.T) {
+	root := t.TempDir()
+	environment := writeFixture(t, root, "ml/environment.yml", `name: acme
+prefix: /home/alice/envs/acme
+dependencies:
+  - acme-private::acme-core=2.0
+  - pip:
+      - requests==2.31.0
+`)
+	lockFile := writeFixture(t, root, "ml/conda-lock.yml", `version: 1
+metadata:
+  sources: [/home/alice/environment.yml]
+package:
+  - name: acme-core
+    version: 2.0.0
+    manager: conda
+    platform: linux-64
+    dependencies: {}
+    url: https://conda.anaconda.org/acme-private/linux-64/acme-core-2.0.0-0.conda
+`)
+	platformLock := writeFixture(t, root, "ml/linux-64.conda-lock.yml", "version: 1\npackage: []\n")
+	alone := writeFixture(t, root, "alone/environment.yaml", "dependencies:\n  - numpy\n")
+
+	result := sanitizeGroups(
+		t,
+		root,
+		file.NewGroup(environment, nil, []string{lockFile, platformLock}),
+		file.NewGroup(alone, nil, []string{}),
+	)
+
+	assert.ElementsMatch(t, []string{environment, lockFile, platformLock}, result.Sanitized)
+	assert.Equal(t, []FileIssue{{Path: alone, Reason: reasonNoLockFile}}, result.Skipped)
+	assert.Equal(t, `dependencies:
+  - 'debricked-redacted-project-1::acme-core=2.0'
+  - pip:
+      - 'requests==2.31.0'
+`, readOutput(t, result, "ml/environment.yml"))
+	sanitizedLock := readOutput(t, result, "ml/conda-lock.yml")
+	assert.Contains(t, sanitizedLock, "https://conda.anaconda.org/debricked-redacted-project-1/linux-64/acme-core-2.0.0-0.conda")
+	assert.NotContains(t, sanitizedLock, "alice")
+	assert.Equal(t, []util.MapEntry{
+		{Placeholder: "debricked-redacted-project-1", Name: "acme-private", Path: filepath.Join("ml", "conda-lock.yml")},
+	}, readMap(t, result).Placeholders)
+}
+
 func TestSanitizeDoesNotCopyUnsafeRequirementsFile(t *testing.T) {
 	root := t.TempDir()
 	secret := "--extra-index-url https://user:secret@example.test/simple\n" // #nosec G101 -- fake credentials verify unsafe index URLs are rejected

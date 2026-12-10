@@ -3,6 +3,7 @@ package pm
 import (
 	"github.com/debricked/cli/internal/resolution/pm/bower"
 	"github.com/debricked/cli/internal/resolution/pm/composer"
+	"github.com/debricked/cli/internal/resolution/pm/conda"
 	"github.com/debricked/cli/internal/resolution/pm/gomod"
 	"github.com/debricked/cli/internal/resolution/pm/gradle"
 	"github.com/debricked/cli/internal/resolution/pm/maven"
@@ -40,5 +41,6 @@ func Pms() []IPm {
 		sbt.NewPm(),
 		pub.NewPm(),
 		swift.NewPm(),
+		conda.NewPm(),
 	}
 }

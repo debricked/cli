@@ -6,6 +6,7 @@ import (
 	"github.com/debricked/cli/internal/resolution/file"
 	"github.com/debricked/cli/internal/resolution/pm/bower"
 	"github.com/debricked/cli/internal/resolution/pm/composer"
+	"github.com/debricked/cli/internal/resolution/pm/conda"
 	"github.com/debricked/cli/internal/resolution/pm/gomod"
 	"github.com/debricked/cli/internal/resolution/pm/gradle"
 	"github.com/debricked/cli/internal/resolution/pm/maven"
@@ -65,6 +66,8 @@ func (sf Factory) Make(pmFileBatch file.IBatch, paths []string) (IStrategy, erro
 		return pub.NewStrategy(pmFileBatch.Files()), nil
 	case swift.Name:
 		return swift.NewStrategy(pmFileBatch.Files()), nil
+	case conda.Name:
+		return conda.NewStrategy(pmFileBatch.Files()), nil
 	default:
 		return nil, fmt.Errorf("failed to make strategy from %s", name)
 	}

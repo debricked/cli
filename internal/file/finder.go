@@ -22,6 +22,20 @@ var supportedFormats embed.FS
 const SupportedFormatsFallbackFilePath = "embedded/supported_formats.json"
 const SupportedFormatsUri = "/api/1.0/open/files/supported-formats"
 
+const (
+	CondaManifestFileRegex = `^environment\.ya?ml$`
+	// Matches conda-lock.yml as well as platform-prefixed variants such as linux-64.conda-lock.yml.
+	CondaLockFileRegex = `^(?:[^.]+\.)?conda-lock\.ya?ml$`
+)
+
+func condaFormat() *Format {
+	return &Format{
+		ManifestFileRegex: CondaManifestFileRegex,
+		DocumentationUrl:  "https://docs.debricked.com/overview/language-support",
+		LockFileRegexes:   []string{CondaLockFileRegex},
+	}
+}
+
 type DebrickedOptions struct {
 	RootPath     string
 	Exclusions   []string
@@ -220,6 +234,9 @@ func (finder *Finder) GetSupportedFormats() ([]*CompiledFormat, error) {
 	}
 
 	formats = append(formats, sbtEntry)
+
+	// Prepended so it wins over any server-side Conda format and keeps manifest and lock files in one group.
+	formats = append([]*Format{condaFormat()}, formats...)
 
 	var compiledDependencyFileFormats []*CompiledFormat
 	for _, format := range formats {

@@ -471,3 +471,120 @@ func TestGetGroupsWithStrictFlag(t *testing.T) {
 		})
 	}
 }
+
+func writeCondaFixture(t *testing.T, root, relPath string) string {
+	t.Helper()
+	p := filepath.Join(root, relPath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("dependencies: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return p
+}
+
+func findCondaFormat(t *testing.T, formats []*CompiledFormat) *CompiledFormat {
+	t.Helper()
+	for _, format := range formats {
+		if format.ManifestFileRegex != nil && format.ManifestFileRegex.String() == CondaManifestFileRegex {
+			return format
+		}
+	}
+	t.Fatal("failed to find Conda format among supported formats")
+
+	return nil
+}
+
+func TestGetSupportedFormatsIncludesConda(t *testing.T) {
+	for _, serviceUp := range []bool{true, false} {
+		setUp(serviceUp)
+		formats, err := finder.GetSupportedFormats()
+		assert.NoError(t, err)
+
+		conda := findCondaFormat(t, formats)
+		assert.Same(t, conda, formats[0], "Conda format must take precedence over server-provided formats")
+	}
+}
+
+func TestCondaFormatFileDetection(t *testing.T) {
+	setUp(true)
+	formats, err := finder.GetSupportedFormats()
+	assert.NoError(t, err)
+	conda := findCondaFormat(t, formats)
+
+	cases := []struct {
+		name     string
+		manifest bool
+		lock     bool
+	}{
+		{"environment.yml", true, false},
+		{"environment.yaml", true, false},
+		{"conda-lock.yml", false, true},
+		{"conda-lock.yaml", false, true},
+		{"linux-64.conda-lock.yml", false, true},
+		{"osx-arm64.conda-lock.yaml", false, true},
+		{"Environment.yml", false, false},
+		{"my-environment.yml", false, false},
+		{"environment.yml.bak", false, false},
+		{"environment.json", false, false},
+		{"a.b.conda-lock.yml", false, false},
+		{"conda-lock.toml", false, false},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			assert.Equal(t, c.manifest, conda.MatchFile(c.name))
+			assert.Equal(t, c.lock, conda.MatchLockFile(c.name))
+		})
+	}
+}
+
+func TestGetGroupsConda(t *testing.T) {
+	root := t.TempDir()
+	env := writeCondaFixture(t, root, "ml/environment.yml")
+	lock := writeCondaFixture(t, root, "ml/conda-lock.yml")
+	platformLock := writeCondaFixture(t, root, "ml/linux-64.conda-lock.yml")
+	envYaml := writeCondaFixture(t, root, "science/environment.yaml")
+	orphanLock := writeCondaFixture(t, root, "locked/conda-lock.yaml")
+	writeCondaFixture(t, root, "ml/my-environment.yml")
+
+	for _, serviceUp := range []bool{true, false} {
+		setUp(serviceUp)
+		fileGroups, err := finder.GetGroups(DebrickedOptions{RootPath: root, Strictness: StrictAll})
+		assert.NoError(t, err)
+		assert.Equal(t, 3, fileGroups.Size())
+
+		byManifest := map[string]Group{}
+		for _, g := range fileGroups.ToSlice() {
+			byManifest[g.ManifestFile] = g
+		}
+
+		assert.ElementsMatch(t, []string{lock, platformLock}, byManifest[env].LockFiles)
+		assert.Empty(t, byManifest[envYaml].LockFiles)
+		assert.Equal(t, []string{orphanLock}, byManifest[""].LockFiles)
+		assert.ElementsMatch(t, []string{env, lock, platformLock, envYaml, orphanLock}, fileGroups.GetFiles())
+	}
+}
+
+func TestGetGroupsCondaStrictness(t *testing.T) {
+	setUp(true)
+	root := t.TempDir()
+	env := writeCondaFixture(t, root, "ml/environment.yml")
+	lock := writeCondaFixture(t, root, "ml/conda-lock.yml")
+	writeCondaFixture(t, root, "science/environment.yaml")
+	orphanLock := writeCondaFixture(t, root, "locked/conda-lock.yml")
+
+	fileGroups, err := finder.GetGroups(DebrickedOptions{RootPath: root, Strictness: StrictLockAndPairs})
+	assert.NoError(t, err)
+	assert.ElementsMatch(t, []string{env, lock, orphanLock}, fileGroups.GetFiles())
+
+	fileGroups, err = finder.GetGroups(DebrickedOptions{RootPath: root, Strictness: StrictPairs})
+	assert.NoError(t, err)
+	assert.ElementsMatch(t, []string{env, lock}, fileGroups.GetFiles())
+
+	fileGroups, err = finder.GetGroups(DebrickedOptions{RootPath: root, LockFileOnly: true})
+	assert.NoError(t, err)
+	assert.ElementsMatch(t, []string{lock, orphanLock}, fileGroups.GetFiles())
+}

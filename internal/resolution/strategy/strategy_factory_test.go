@@ -5,6 +5,7 @@ import (
 
 	"github.com/debricked/cli/internal/resolution/file"
 	"github.com/debricked/cli/internal/resolution/pm/composer"
+	"github.com/debricked/cli/internal/resolution/pm/conda"
 	"github.com/debricked/cli/internal/resolution/pm/gomod"
 	"github.com/debricked/cli/internal/resolution/pm/gradle"
 	"github.com/debricked/cli/internal/resolution/pm/maven"
@@ -45,6 +46,7 @@ func TestMake(t *testing.T) {
 		sbt.Name:      sbt.NewStrategy(nil),
 		pub.Name:      pub.NewStrategy(nil),
 		swift.Name:    swift.NewStrategy(nil),
+		conda.Name:    conda.NewStrategy(nil),
 	}
 	f := NewStrategyFactory()
 	var batch file.IBatch
