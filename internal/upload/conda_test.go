@@ -46,6 +46,10 @@ func (c *capturingClient) Post(uri string, contentType string, body *bytes.Buffe
 	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ciUploadId": 1}`))}, nil
 }
 
+func (c *capturingClient) PostOnce(_ string, _ string, _ *bytes.Buffer) (*http.Response, error) {
+	return nil, errors.New("unexpected PostOnce")
+}
+
 func (c *capturingClient) Get(_ string, _ string) (*http.Response, error) {
 	return nil, errors.New("offline")
 }
