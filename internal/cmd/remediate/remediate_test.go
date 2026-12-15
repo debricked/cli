@@ -120,3 +120,21 @@ func TestRemediateError(t *testing.T) {
 	assert.Equal(t, FailureExitCode, cmdErr.Code)
 	assert.True(t, errors.Is(err, remediation.ErrUncommitted))
 }
+
+func TestRunEReportsThePullRequestOnFailure(t *testing.T) {
+	failed := &remediatorMock{result: remediation.Result{PullRequestID: 42}, err: errors.New("the remediation response is invalid")}
+
+	_, err := execute(failed, "--all")
+
+	var cmdErr cmderror.CommandError
+	assert.ErrorAs(t, err, &cmdErr)
+	assert.Equal(t, FailureExitCode, cmdErr.Code)
+	assert.ErrorContains(t, err, "the remediation response is invalid. PR #42 was already created in the backend")
+}
+
+func TestRunEFailureBeforeThePullRequest(t *testing.T) {
+	_, err := execute(&remediatorMock{err: errors.New("no repository")}, "--all")
+
+	assert.ErrorContains(t, err, "no repository")
+	assert.NotContains(t, err.Error(), "PR #")
+}

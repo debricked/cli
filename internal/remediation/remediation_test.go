@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -275,7 +276,12 @@ func TestGitStatusOutsideARepository(t *testing.T) {
 }
 
 func TestRemediateRejectsUnsafePaths(t *testing.T) {
-	for _, path := range []string{"../outside.json", "/etc/passwd", ".git/config", "web/../../outside.json", ""} {
+	for _, path := range []string{
+		"../outside.json", "/etc/passwd", ".git/config", "web/../../outside.json", "",
+		".GIT/hooks/post-checkout", ".Git/config", "libs/foo/.git/hooks/pre-commit", "libs/.GIT/config",
+		".git./config", ".git /config", ".git::$INDEX_ALLOCATION/config", "GIT~1/config",
+		".", "web/..", "web/",
+	} {
 		t.Run(path, func(t *testing.T) {
 			dir, _ := newRepository(t)
 			body := `{"success": true, "updatedFiles": [{"path": "web/package.json", "contents": "x"}, {"path": "` + path + `", "contents": "x"}]}`
@@ -296,6 +302,60 @@ func TestRemediateRejectsDuplicatePaths(t *testing.T) {
 
 	assert.ErrorIs(t, err, ErrInvalidResponse)
 	assert.ErrorContains(t, err, "listed twice")
+}
+
+func TestRemediateRejectsDuplicatePathsInAnyCase(t *testing.T) {
+	dir, _ := newRepository(t)
+	body := `{"success": true, "updatedFiles": [{"path": "web/package.json", "contents": "a"}, {"path": "WEB/Package.json", "contents": "b"}]}`
+
+	_, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+	assert.ErrorContains(t, err, "listed twice")
+}
+
+func TestRemediateAllowsNamesThatOnlyLookLikeGit(t *testing.T) {
+	dir, _ := newRepository(t)
+	body := `{"success": true, "updatedFiles": [{"path": "web/.gitignore", "contents": "a"}, {"path": "web/.github/x.yml", "contents": "b"}]}`
+
+	result, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+	require.NoError(t, err)
+	assert.Len(t, result.UpdatedFiles, 2)
+}
+
+func TestRemediateChecksEveryTargetBeforeWriting(t *testing.T) {
+	cases := map[string]string{
+		"a directory":             "web",
+		"a file as a parent path": "web/package.json/nested.json",
+	}
+	for name, path := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir, _ := newRepository(t)
+			body := `{"success": true, "pullRequestId": 7, "updatedFiles": [{"path": "web/package-lock.json", "contents": "x"}, {"path": "` + path + `", "contents": "x"}]}`
+
+			result, err := Remediator{DebClient: &fakeClient{status: http.StatusOK, body: body}}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+			assert.ErrorIs(t, err, ErrInvalidResponse)
+			assert.Empty(t, result.UpdatedFiles)
+			assert.Equal(t, 7, result.PullRequestID, "the pull request id is kept for the error message")
+			assert.Equal(t, "{\"lock\":1}\n", read(t, dir, "web/package-lock.json"), "nothing is written")
+		})
+	}
+}
+
+func TestChangedFilesWithAWorktreeRename(t *testing.T) {
+	dir, _ := newRepository(t)
+	require.NoError(t, os.Rename(filepath.Join(dir, "web", "other.txt"), filepath.Join(dir, "web", "moved.txt")))
+	command := exec.Command("git", "add", "--intent-to-add", "web/moved.txt")
+	command.Dir = dir
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
+
+	changed, err := gitStatus(dir)
+
+	require.NoError(t, err)
+	sort.Strings(changed)
+	assert.Equal(t, []string{"web/moved.txt"}, changed, "the original path is not read as its own entry")
 }
 
 func TestRemediateDoesNotFollowSymlinksOutOfTheRepository(t *testing.T) {

@@ -87,45 +87,20 @@ type Remediator struct {
 }
 
 func (r Remediator) Remediate(options Options) (Result, error) {
-	cves := []string{}
-	for _, cve := range options.CVEs {
-		if cve = strings.TrimSpace(cve); cve != "" {
-			cves = append(cves, cve)
-		}
-	}
-	switch {
-	case options.All && len(cves) > 0:
-		return Result{}, ErrBothTargets
-	case !options.All && len(cves) == 0:
-		return Result{}, ErrNoTarget
+	cves, err := targetCVEs(options)
+	if err != nil {
+		return Result{}, err
 	}
 
 	rootPath := options.RootPath
 	if rootPath == "" {
 		rootPath = "."
 	}
-	repo, err := git.FindRepository(rootPath)
-	if err != nil {
-		return Result{}, fmt.Errorf("no git repository at %s. Run the command from the repository root. %w", rootPath, err)
-	}
-	// Checked before the request, as the backend records a pull request for every one.
-	changed, err := gitStatus(rootPath)
+	repository, err := cleanRepository(rootPath, options.Repository)
 	if err != nil {
 		return Result{}, err
-	}
-	if err = checkClean(changed); err != nil {
-		return Result{}, err
-	}
-	repository := options.Repository
-	if repository == "" {
-		if repository, err = git.FindRepositoryName(repo, rootPath); err != nil {
-			return Result{}, fmt.Errorf("failed to find the repository name. Set it with --repository. %w", err)
-		}
 	}
 	slash := strings.LastIndex(repository, "/")
-	if slash <= 0 || slash == len(repository)-1 {
-		return Result{}, fmt.Errorf("invalid repository %q. Use the form owner/name", repository)
-	}
 
 	reply, err := r.fetch(request{
 		Owner:      repository[:slash],
@@ -151,6 +126,51 @@ func (r Remediator) Remediate(options Options) (Result, error) {
 	return result, err
 }
 
+func targetCVEs(options Options) ([]string, error) {
+	cves := []string{}
+	for _, cve := range options.CVEs {
+		if cve = strings.TrimSpace(cve); cve != "" {
+			cves = append(cves, cve)
+		}
+	}
+	switch {
+	case options.All && len(cves) > 0:
+		return nil, ErrBothTargets
+	case !options.All && len(cves) == 0:
+		return nil, ErrNoTarget
+	}
+
+	return cves, nil
+}
+
+// cleanRepository returns the "owner/name" of the repository at rootPath, once its working tree
+// is known to be clean.
+func cleanRepository(rootPath, repository string) (string, error) {
+	repo, err := git.FindRepository(rootPath)
+	if err != nil {
+		return "", fmt.Errorf("no git repository at %s. Run the command from the repository root. %w", rootPath, err)
+	}
+	// Checked before the request, as the backend records a pull request for every one.
+	changed, err := gitStatus(rootPath)
+	if err != nil {
+		return "", err
+	}
+	if err = checkClean(changed); err != nil {
+		return "", err
+	}
+	if repository == "" {
+		if repository, err = git.FindRepositoryName(repo, rootPath); err != nil {
+			return "", fmt.Errorf("failed to find the repository name. Set it with --repository. %w", err)
+		}
+	}
+	slash := strings.LastIndex(repository, "/")
+	if slash <= 0 || slash == len(repository)-1 {
+		return "", fmt.Errorf("invalid repository %q. Use the form owner/name", repository)
+	}
+
+	return repository, nil
+}
+
 func (r Remediator) fetch(body request) (response, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -166,9 +186,13 @@ func (r Remediator) fetch(body request) (response, error) {
 		return response{}, fmt.Errorf("%w. %w", ErrRequest, err)
 	}
 
+	return parseResponse(res.StatusCode, content)
+}
+
+func parseResponse(statusCode int, content []byte) (response, error) {
 	var reply response
 	parseErr := json.Unmarshal(content, &reply)
-	succeeded := res.StatusCode == http.StatusOK || res.StatusCode == http.StatusCreated
+	succeeded := statusCode == http.StatusOK || statusCode == http.StatusCreated
 	switch {
 	case succeeded && parseErr != nil:
 		return response{}, fmt.Errorf("%w. %w", ErrInvalidResponse, parseErr)
@@ -180,26 +204,51 @@ func (r Remediator) fetch(body request) (response, error) {
 		return response{}, fmt.Errorf("%w. %s", ErrRequest, strings.Join(reply.Errors, ". "))
 	}
 
-	return response{}, fmt.Errorf("%w. Status code %d. %s", ErrRequest, res.StatusCode, truncate(string(content), maxErrorBodyLength))
+	return response{}, fmt.Errorf("%w. Status code %d. %s", ErrRequest, statusCode, truncate(string(content), maxErrorBodyLength))
 }
 
-// checkPaths rejects paths outside the repository, inside .git, or listed twice, so that a
-// response can never write anywhere else.
+// checkPaths rejects paths outside the repository, inside a .git directory at any depth, that
+// cannot name a file, or that are listed twice, so that a response can never write anywhere else.
+// Names are compared case-insensitively, as macOS and Windows file systems ignore case.
 func checkPaths(files []File) error {
 	seen := map[string]bool{}
 	for _, file := range files {
-		local := filepath.FromSlash(file.Path)
-		first, _, _ := strings.Cut(filepath.ToSlash(filepath.Clean(local)), "/")
-		if !filepath.IsLocal(local) || first == ".git" {
+		if !isSafePath(file.Path) {
 			return fmt.Errorf("%w. Unsafe file path %q", ErrInvalidResponse, file.Path)
 		}
-		if seen[filepath.Clean(local)] {
+		key := strings.ToLower(filepath.ToSlash(filepath.Clean(filepath.FromSlash(file.Path))))
+		if seen[key] {
 			return fmt.Errorf("%w. File %q is listed twice", ErrInvalidResponse, file.Path)
 		}
-		seen[filepath.Clean(local)] = true
+		seen[key] = true
 	}
 
 	return nil
+}
+
+func isSafePath(path string) bool {
+	local := filepath.FromSlash(path)
+	cleaned := filepath.Clean(local)
+	if !filepath.IsLocal(local) || cleaned == "." || strings.HasSuffix(filepath.ToSlash(path), "/") {
+		return false
+	}
+	for _, part := range strings.Split(filepath.ToSlash(cleaned), "/") {
+		if isGitDir(part) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// isGitDir is true for names that resolve to a .git directory on some file system: any case, an
+// NTFS stream suffix (".git::$INDEX_ALLOCATION"), trailing dots or spaces, which Windows drops, and
+// the Windows short name GIT~1.
+func isGitDir(name string) bool {
+	name, _, _ = strings.Cut(name, ":")
+	name = strings.TrimRight(name, ". ")
+
+	return strings.EqualFold(name, ".git") || strings.HasPrefix(strings.ToUpper(name), "GIT~")
 }
 
 // gitStatus lists what git status reports: staged, unstaged and untracked files, not ignored ones.
@@ -230,8 +279,8 @@ func gitStatus(rootPath string) ([]string, error) {
 			continue
 		}
 		changed = append(changed, entry[3:])
-		// A rename or copy is followed by its original path.
-		if entry[0] == 'R' || entry[0] == 'C' {
+		// A rename or copy, in the index or the working tree, is followed by its original path.
+		if strings.ContainsAny(entry[:2], "RC") {
 			i++
 		}
 	}
@@ -254,12 +303,17 @@ func checkClean(changed []string) error {
 }
 
 // write writes the files through an os.Root, which also refuses symlinks leading out of rootPath.
+// Every target is checked first, so that a path that cannot be written fails before any file is.
 func write(rootPath string, files []File) ([]string, error) {
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
+
+	if err = checkTargets(root, files); err != nil {
+		return []string{}, err
+	}
 
 	written := []string{}
 	for _, file := range files {
@@ -280,6 +334,24 @@ func write(rootPath string, files []File) ([]string, error) {
 	}
 
 	return written, nil
+}
+
+// checkTargets fails if a file would replace a directory, or if one of its parent directories
+// is an existing file.
+func checkTargets(root *os.Root, files []File) error {
+	for _, file := range files {
+		local := filepath.Clean(filepath.FromSlash(file.Path))
+		if info, err := root.Lstat(local); err == nil && info.IsDir() {
+			return fmt.Errorf("%w. %q is a directory", ErrInvalidResponse, file.Path)
+		}
+		for dir := filepath.Dir(local); dir != "."; dir = filepath.Dir(dir) {
+			if info, err := root.Lstat(dir); err == nil && !info.IsDir() {
+				return fmt.Errorf("%w. %q is not a directory, so %q cannot be written", ErrInvalidResponse, filepath.ToSlash(dir), file.Path)
+			}
+		}
+	}
+
+	return nil
 }
 
 func writeError(path string, written []string, err error) error {

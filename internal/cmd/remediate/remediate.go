@@ -71,6 +71,11 @@ func RunE(remediator remediation.IRemediator) func(*cobra.Command, []string) err
 		})
 		if err != nil {
 			cmd.SilenceUsage = true
+			if result.PullRequestID > 0 {
+				// The backend recorded the pull request before the failure: say so, as running the
+				// command again records another one.
+				err = fmt.Errorf("%w. PR #%d was already created in the backend", err, result.PullRequestID)
+			}
 
 			return cmderror.CommandError{Code: FailureExitCode, Err: err}
 		}
