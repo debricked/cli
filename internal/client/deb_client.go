@@ -20,6 +20,9 @@ const enterpriseCheckUri = "/api/1.0/open/user-profile/get-billing-info"
 type IDebClient interface {
 	// Post makes a POST request to one of Debricked's API endpoints
 	Post(uri string, contentType string, body *bytes.Buffer, timeout int) (*http.Response, error)
+	// PostOnce makes a POST request that is not retried on server errors, for requests that must
+	// not take effect twice
+	PostOnce(uri string, contentType string, body *bytes.Buffer) (*http.Response, error)
 	// Get makes a GET request to one of Debricked's API endpoints
 	Get(uri string, format string) (*http.Response, error)
 	SetAccessToken(accessToken *string)
@@ -61,6 +64,10 @@ func (debClient *DebClient) Post(uri string, contentType string, body *bytes.Buf
 	}
 
 	return post(uri, debClient, contentType, body, true)
+}
+
+func (debClient *DebClient) PostOnce(uri string, contentType string, body *bytes.Buffer) (*http.Response, error) {
+	return postOnce(uri, debClient, contentType, body, true)
 }
 
 func (debClient *DebClient) Get(uri string, format string) (*http.Response, error) {

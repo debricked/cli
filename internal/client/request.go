@@ -48,6 +48,56 @@ func post(uri string, debClient *DebClient, contentType string, body *bytes.Buff
 	return interpret(res, req, debClient, retry)
 }
 
+// PostOnceTimeout bounds a PostOnce request, from sending it to reading the whole response.
+var PostOnceTimeout = 10 * time.Minute
+
+// postOnce is post without retries on server errors, which could repeat the request's side effect.
+// A request rejected as unauthorized is still sent again once re-authenticated. The request gives
+// up after PostOnceTimeout, so a backend that never answers cannot hang the CLI.
+func postOnce(uri string, debClient *DebClient, contentType string, body *bytes.Buffer, retry bool) (*http.Response, error) {
+	request, err := newRequest("POST", *debClient.host+uri, debClient.jwtToken, "application/json", body)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Add("Content-Type", contentType)
+	ctx, cancel := context.WithTimeout(withoutRetry(request.Context()), PostOnceTimeout)
+	request = request.WithContext(ctx)
+
+	res, err := debClient.httpClient.Do(request)
+	if err != nil {
+		cancel()
+
+		return nil, err
+	}
+	req := func() (*http.Response, error) {
+		return postOnce(uri, debClient, contentType, body, false)
+	}
+
+	interpreted, err := interpret(res, req, debClient, retry)
+	if err != nil || interpreted != res {
+		// No response, or the one from the re-authenticated request, which has its own deadline.
+		cancel()
+
+		return interpreted, err
+	}
+	// The deadline must last until the caller has read the body, so it ends when the body is closed.
+	interpreted.Body = cancelOnClose{ReadCloser: interpreted.Body, cancel: cancel}
+
+	return interpreted, nil
+}
+
+// cancelOnClose releases a request's context when its response body is closed.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c cancelOnClose) Close() error {
+	defer c.cancel()
+
+	return c.ReadCloser.Close()
+}
+
 func postWithTimeout(uri string, debClient *DebClient, contentType string, body *bytes.Buffer, retry bool, timeout int) (*http.Response, error) {
 	request, err := newRequest("POST", *debClient.host+uri, debClient.jwtToken, "application/json", body)
 	if err != nil {
@@ -97,6 +147,9 @@ func interpret(res *http.Response, request func() (*http.Response, error), debCl
 		errMsg := `Unauthorized. Specify access token. 
 Read more on https://docs.debricked.com/product/administration/generate-access-token`
 		if retry {
+			// The response is replaced by the retried request's: release its connection.
+			_, _ = io.Copy(io.Discard, res.Body)
+			_ = res.Body.Close()
 			err := debClient.authenticate()
 			if err != nil {
 				return nil, errors.New(errMsg)
