@@ -47,13 +47,14 @@ func execute(remediator remediation.IRemediator, args ...string) (string, error)
 func TestRemediate(t *testing.T) {
 	remediator := &remediatorMock{result: appliedResult}
 
-	out, err := execute(remediator, "repo", "-r", "acme/app", "--cve", "CVE-2021-23337,CVE-2021-1", "--cve", "CVE-2022-2")
+	out, err := execute(remediator, "repo", "-r", "acme/app", "-b", "release/1.x", "--cve", "CVE-2021-23337,CVE-2021-1", "--cve", "CVE-2022-2")
 
 	assert.NoError(t, err)
 	assert.Equal(t, remediation.Options{
 		RootPath:   "repo",
 		Repository: "acme/app",
 		CVEs:       []string{"CVE-2021-23337", "CVE-2021-1", "CVE-2022-2"},
+		Branch:     "release/1.x",
 	}, remediator.options)
 	assert.Equal(t, `Recommended version: 4.17.21
 Updated files:

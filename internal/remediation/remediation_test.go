@@ -110,6 +110,7 @@ func TestRemediateWritesTheFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, Result{
 		Repository:         "acme/app",
+		Branch:             "master",
 		PullRequestID:      42,
 		RecommendedVersion: "4.17.21",
 		CommitMessage:      "chore: bump lodash to 4.17.21 to fix CVE-2021-23337",
@@ -126,10 +127,10 @@ func TestRemediateWritesTheFiles(t *testing.T) {
 
 	assert.Equal(t, []string{RemediateUri}, debClient.uris)
 	assert.Equal(t, map[string]any{
-		"owner":      "acme",
-		"repo":       "app",
+		"repo":       "acme/app",
 		"cves":       "CVE-2021-23337,CVE-2021-1",
 		"resolveAll": false,
+		"branchName": "master",
 	}, debClient.bodies[0])
 }
 
@@ -143,8 +144,35 @@ func TestRemediateAllReadsTheRepositoryFromTheRemote(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "group/sub/app", result.Repository)
-	assert.Equal(t, map[string]any{"owner": "group/sub", "repo": "app", "resolveAll": true}, debClient.bodies[0])
+	assert.Equal(t, map[string]any{"repo": "group/sub/app", "resolveAll": true, "branchName": "master"}, debClient.bodies[0])
 	assert.Empty(t, result.UpdatedFiles)
+}
+
+func TestRemediateSendsTheGivenBranch(t *testing.T) {
+	dir, _ := newRepository(t)
+	debClient := &fakeClient{status: http.StatusOK, body: `{"success": true, "updatedFiles": []}`}
+
+	result, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true, Branch: " release/1.x "})
+
+	require.NoError(t, err)
+	assert.Equal(t, "release/1.x", result.Branch)
+	assert.Equal(t, "release/1.x", debClient.bodies[0]["branchName"])
+}
+
+func TestRemediateOmitsTheBranchOnDetachedHead(t *testing.T) {
+	dir, repo := newRepository(t)
+	head, err := repo.Head()
+	require.NoError(t, err)
+	worktree, err := repo.Worktree()
+	require.NoError(t, err)
+	require.NoError(t, worktree.Checkout(&goGit.CheckoutOptions{Hash: head.Hash()}))
+	debClient := &fakeClient{status: http.StatusOK, body: `{"success": true, "updatedFiles": []}`}
+
+	result, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, Repository: "acme/app", All: true})
+
+	require.NoError(t, err)
+	assert.Empty(t, result.Branch)
+	assert.Equal(t, map[string]any{"repo": "acme/app", "resolveAll": true}, debClient.bodies[0])
 }
 
 func TestRemediateNeedsCVEsOrAll(t *testing.T) {

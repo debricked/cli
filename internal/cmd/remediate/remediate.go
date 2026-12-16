@@ -15,6 +15,7 @@ const (
 	RepositoryFlag = "repository"
 	CveFlag        = "cve"
 	AllFlag        = "all"
+	BranchFlag     = "branch"
 	JsonFlag       = "json"
 
 	FailureExitCode = 1
@@ -24,6 +25,7 @@ var (
 	repository string
 	cves       []string
 	all        bool
+	branch     string
 	jsonPrint  bool
 )
 
@@ -51,6 +53,7 @@ changes to review. git must be installed.`,
 	cmd.Flags().StringVarP(&repository, RepositoryFlag, "r", "", `Repository, "owner/name". Defaults to the name read from the git remote`)
 	cmd.Flags().StringSliceVar(&cves, CveFlag, []string{}, "CVE to fix. Can be repeated or comma-separated")
 	cmd.Flags().BoolVar(&all, AllFlag, false, "Fix every known vulnerability instead of the given CVEs")
+	cmd.Flags().StringVarP(&branch, BranchFlag, "b", "", "Branch to compute the fixes from. Defaults to the checked out branch")
 	cmd.Flags().BoolVarP(&jsonPrint, JsonFlag, "j", false, "Print the result as JSON")
 	cmd.MarkFlagsMutuallyExclusive(CveFlag, AllFlag)
 
@@ -68,6 +71,7 @@ func RunE(remediator remediation.IRemediator) func(*cobra.Command, []string) err
 			Repository: viper.GetString(RepositoryFlag),
 			CVEs:       viper.GetStringSlice(CveFlag),
 			All:        viper.GetBool(AllFlag),
+			Branch:     viper.GetString(BranchFlag),
 		})
 		if err != nil {
 			cmd.SilenceUsage = true

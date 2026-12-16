@@ -17,6 +17,7 @@ import (
 
 	"github.com/debricked/cli/internal/client"
 	"github.com/debricked/cli/internal/git"
+	goGit "github.com/go-git/go-git/v5"
 )
 
 const RemediateUri = "/api/1.0/cli/v1/remediate"
@@ -43,6 +44,9 @@ type Options struct {
 	CVEs       []string
 	// All fixes every known vulnerability instead of CVEs.
 	All bool
+	// Branch is the branch the fixes are computed from. It defaults to the checked out branch, as
+	// the files are written to it; on a detached HEAD the backend uses the default branch.
+	Branch string
 }
 
 // File is the new contents of a file.
@@ -51,11 +55,13 @@ type File struct {
 	Contents string `json:"contents"`
 }
 
+// request is the remediation request. The owner is the authenticated user's company.
 type request struct {
-	Owner      string `json:"owner"`
+	// Repo is the Debricked repository name, "owner/name".
 	Repo       string `json:"repo"`
 	CVEs       string `json:"cves,omitempty"`
 	ResolveAll bool   `json:"resolveAll"`
+	BranchName string `json:"branchName,omitempty"`
 }
 
 type response struct {
@@ -70,6 +76,7 @@ type response struct {
 
 type Result struct {
 	Repository         string `json:"repository"`
+	Branch             string `json:"branch,omitempty"`
 	PullRequestID      int    `json:"pullRequestId"`
 	RecommendedVersion string `json:"recommendedVersion"`
 	// CommitMessage is the commit message the backend suggests for the changes.
@@ -96,23 +103,23 @@ func (r Remediator) Remediate(options Options) (Result, error) {
 	if rootPath == "" {
 		rootPath = "."
 	}
-	repository, err := cleanRepository(rootPath, options.Repository)
+	target, err := cleanRepository(rootPath, options)
 	if err != nil {
 		return Result{}, err
 	}
-	slash := strings.LastIndex(repository, "/")
 
 	reply, err := r.fetch(request{
-		Owner:      repository[:slash],
-		Repo:       repository[slash+1:],
+		Repo:       target.repository,
 		CVEs:       strings.Join(cves, ","),
 		ResolveAll: options.All,
+		BranchName: target.branch,
 	})
 	if err != nil {
 		return Result{}, err
 	}
 	result := Result{
-		Repository:         repository,
+		Repository:         target.repository,
+		Branch:             target.branch,
 		PullRequestID:      reply.PullRequestID,
 		RecommendedVersion: reply.RecommendedVersion,
 		CommitMessage:      reply.CommitMessage,
@@ -143,32 +150,55 @@ func targetCVEs(options Options) ([]string, error) {
 	return cves, nil
 }
 
-// cleanRepository returns the "owner/name" of the repository at rootPath, once its working tree
-// is known to be clean.
-func cleanRepository(rootPath, repository string) (string, error) {
+// target is the repository and branch the fixes are computed for.
+type target struct {
+	// repository is "owner/name".
+	repository string
+	// branch is empty on a detached HEAD.
+	branch string
+}
+
+// cleanRepository returns the repository at rootPath and its branch, once its working tree is
+// known to be clean.
+func cleanRepository(rootPath string, options Options) (target, error) {
 	repo, err := git.FindRepository(rootPath)
 	if err != nil {
-		return "", fmt.Errorf("no git repository at %s. Run the command from the repository root. %w", rootPath, err)
+		return target{}, fmt.Errorf("no git repository at %s. Run the command from the repository root. %w", rootPath, err)
 	}
 	// Checked before the request, as the backend records a pull request for every one.
 	changed, err := gitStatus(rootPath)
 	if err != nil {
-		return "", err
+		return target{}, err
 	}
 	if err = checkClean(changed); err != nil {
-		return "", err
+		return target{}, err
 	}
+	repository := options.Repository
 	if repository == "" {
 		if repository, err = git.FindRepositoryName(repo, rootPath); err != nil {
-			return "", fmt.Errorf("failed to find the repository name. Set it with --repository. %w", err)
+			return target{}, fmt.Errorf("failed to find the repository name. Set it with --repository. %w", err)
 		}
 	}
 	slash := strings.LastIndex(repository, "/")
 	if slash <= 0 || slash == len(repository)-1 {
-		return "", fmt.Errorf("invalid repository %q. Use the form owner/name", repository)
+		return target{}, fmt.Errorf("invalid repository %q. Use the form owner/name", repository)
+	}
+	branch := strings.TrimSpace(options.Branch)
+	if branch == "" {
+		branch = checkedOutBranch(repo)
 	}
 
-	return repository, nil
+	return target{repository: repository, branch: branch}, nil
+}
+
+// checkedOutBranch returns the name of the checked out branch, or "" on a detached HEAD.
+func checkedOutBranch(repo *goGit.Repository) string {
+	head, err := repo.Head()
+	if err != nil || !head.Name().IsBranch() {
+		return ""
+	}
+
+	return head.Name().Short()
 }
 
 func (r Remediator) fetch(body request) (response, error) {
