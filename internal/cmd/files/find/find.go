@@ -109,10 +109,15 @@ func RunE(f file.IFinder, sanitizer sanitize.ISanitizer) func(cmd *cobra.Command
 			return err
 		}
 
+		exclusions, _, err := file.ConfigExclusions(path, viper.GetStringSlice(ExclusionFlag), viper.GetStringSlice(InclusionFlag))
+		if err != nil {
+			return err
+		}
+
 		if viper.GetBool(SanitizeFlag) {
 			return sanitizecmd.Run(cmd, sanitizer, sanitize.Options{
 				RootPath:     path,
-				Exclusions:   viper.GetStringSlice(ExclusionFlag),
+				Exclusions:   exclusions,
 				Inclusions:   viper.GetStringSlice(InclusionFlag),
 				LockFileOnly: viper.GetBool(LockfileOnlyFlag),
 				Strictness:   viper.GetInt(StrictFlag),
@@ -122,7 +127,7 @@ func RunE(f file.IFinder, sanitizer sanitize.ISanitizer) func(cmd *cobra.Command
 		fileGroups, err := f.GetGroups(
 			file.DebrickedOptions{
 				RootPath:     path,
-				Exclusions:   viper.GetStringSlice(ExclusionFlag),
+				Exclusions:   exclusions,
 				Inclusions:   viper.GetStringSlice(InclusionFlag),
 				LockFileOnly: viper.GetBool(LockfileOnlyFlag),
 				Strictness:   viper.GetInt(StrictFlag),

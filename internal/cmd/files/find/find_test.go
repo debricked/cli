@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/debricked/cli/internal/cmd/cmderror"
@@ -15,6 +16,7 @@ import (
 	"github.com/debricked/cli/internal/sanitize"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewFindCmd(t *testing.T) {
@@ -164,6 +166,71 @@ type sanitizerMock struct {
 	options sanitize.Options
 }
 
+type recordingFinder struct {
+	file.IFinder
+	options file.DebrickedOptions
+}
+
+func (f *recordingFinder) GetGroups(options file.DebrickedOptions) (file.Groups, error) {
+	f.options = options
+
+	return file.Groups{}, nil
+}
+
+func TestRunEUsesConfigExclusions(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set(ExclusionFlag, []string{"**/cli/**"})
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/generated/**']\n"), 0600))
+	finder := &recordingFinder{IFinder: testdata.NewFinderMock()}
+	require.NoError(t, RunE(finder, nil)(nil, []string{root}))
+	assert.Equal(t, []string{"**/cli/**", "**/generated/**"}, finder.options.Exclusions)
+}
+
+func TestExclusionFlagsWithAndWithoutConfig(t *testing.T) {
+	originalExclusions, originalInclusions := exclusions, inclusions
+	originalSanitize, originalLockfile, originalStrictness := sanitizeFiles, lockfileOnly, strictness
+	t.Cleanup(func() {
+		exclusions, inclusions = originalExclusions, originalInclusions
+		sanitizeFiles, lockfileOnly, strictness = originalSanitize, originalLockfile, originalStrictness
+		viper.Reset()
+	})
+
+	for _, withConfig := range []bool{false, true} {
+		name := "without config"
+		if withConfig {
+			name = "with config"
+		}
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			exclusions, inclusions = file.Exclusions(), nil
+			sanitizeFiles, lockfileOnly, strictness = false, false, file.StrictAll
+			root := t.TempDir()
+			if withConfig {
+				require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+					[]byte("exclusions: ['**/yaml/**']\n"), 0600))
+			}
+			finder := &recordingFinder{IFinder: testdata.NewFinderMock()}
+			cmd := NewFindCmd(finder, nil)
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(io.Discard)
+			cmd.SetArgs([]string{root, "-e", "**/first/**", "--exclusion", "**/second/**"})
+
+			require.NoError(t, cmd.Execute())
+			expected := []string{"**/first/**", "**/second/**"}
+			if withConfig {
+				expected = append(expected, "**/yaml/**")
+			}
+			assert.Equal(t, expected, finder.options.Exclusions)
+			assert.True(t, file.Excluded(finder.options.Exclusions, nil, filepath.Join(root, "first", "go.mod")))
+			assert.True(t, file.Excluded(finder.options.Exclusions, nil, filepath.Join(root, "second", "go.mod")))
+			assert.False(t, file.Excluded(finder.options.Exclusions, nil, filepath.Join(root, "other", "go.mod")))
+		})
+	}
+}
+
 func (m *sanitizerMock) Sanitize(options sanitize.Options) (sanitize.Result, error) {
 	m.options = options
 
@@ -186,17 +253,35 @@ func TestRunESanitize(t *testing.T) {
 	cmd.SetOut(&out)
 	cmd.SetErr(&errOut)
 
-	err := RunE(finder, sanitizer)(cmd, []string{"app"})
+	root := t.TempDir()
+	err := RunE(finder, sanitizer)(cmd, []string{root})
 
 	assert.NoError(t, err)
 	assert.Equal(t, sanitize.Options{
-		RootPath:     "app",
+		RootPath:     root,
 		Exclusions:   []string{"**/node_modules/**"},
 		LockFileOnly: true,
 		Strictness:   file.StrictAll,
 	}, sanitizer.options)
 	assert.Equal(t, ".debricked/sanitized/yarn.lock\n", out.String())
 	assert.Contains(t, errOut.String(), "Sanitized: 0, skipped: 0, failed: 0")
+}
+
+func TestRunESanitizeIncludesConfigExclusions(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set(SanitizeFlag, true)
+	viper.Set(ExclusionFlag, []string{"**/cli/**"})
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/generated/**']\n"), 0600))
+	sanitizer := &sanitizerMock{}
+	cmd := NewFindCmd(nil, sanitizer)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	require.NoError(t, RunE(nil, sanitizer)(cmd, []string{root}))
+	assert.Equal(t, []string{"**/cli/**", "**/generated/**"}, sanitizer.options.Exclusions)
 }
 
 func TestRunESanitizeReturnsTheExitCodeOfSanitize(t *testing.T) {

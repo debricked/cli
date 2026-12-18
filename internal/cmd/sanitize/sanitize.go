@@ -89,9 +89,14 @@ func RunE(sanitizer sanitize.ISanitizer) func(*cobra.Command, []string) error {
 			path = args[0]
 		}
 
+		exclusions, _, err := file.ConfigExclusions(path, viper.GetStringSlice(ExclusionFlag), viper.GetStringSlice(InclusionFlag))
+		if err != nil {
+			return err
+		}
+
 		return Run(cmd, sanitizer, sanitize.Options{
 			RootPath:   path,
-			Exclusions: viper.GetStringSlice(ExclusionFlag),
+			Exclusions: exclusions,
 			Inclusions: viper.GetStringSlice(InclusionFlag),
 		}, viper.GetBool(JsonFlag))
 	}

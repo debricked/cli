@@ -2,6 +2,8 @@ package resolve
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/debricked/cli/internal/file"
@@ -10,6 +12,7 @@ import (
 	resolveTestdata "github.com/debricked/cli/internal/resolution/testdata"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewResolveCmd(t *testing.T) {
@@ -55,6 +58,20 @@ func TestRunE(t *testing.T) {
 	err := runE(nil, []string{"."})
 
 	assert.NoError(t, err)
+}
+
+func TestRunEUsesConfigExclusions(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set(ExclusionFlag, []string{"**/cli/**"})
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/generated/**']\n"), 0600))
+	r := &resolveTestdata.ResolverMock{}
+	require.NoError(t, RunE(r)(nil, []string{root}))
+	options, ok := r.Options.(resolution.DebrickedOptions)
+	require.True(t, ok)
+	assert.Equal(t, []string{"**/cli/**", "**/generated/**"}, options.Exclusions)
 }
 
 func TestRunENoPath(t *testing.T) {

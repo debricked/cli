@@ -86,6 +86,20 @@ runtimes:
 
 The CLI passes these entries to the Debricked service without generating PURLs or runtime SBOM components.
 
+### File exclusions
+Add glob patterns to `debricked-config.yaml` to exclude files or directories from file discovery:
+
+```yaml
+exclusions:
+  - "**/folder/package-lock.json"
+  - "**/generated/**"
+```
+
+These patterns are added to the exclusions supplied by flags or defaults for `scan`, `files find`,
+`resolve`, `sanitize`, `fingerprint`, and `callgraph`. Patterns use the same path matching as `-e`;
+inclusion patterns still take precedence. As with scan configuration, the CLI selects one config
+file found recursively under each requested path.
+
 ### Exit codes
 | Code | Meaning |
 | ---- | ------- |
