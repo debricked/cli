@@ -29,6 +29,7 @@ import (
 	"github.com/debricked/cli/internal/client/testdata"
 	"github.com/debricked/cli/internal/cmd/cmderror"
 	"github.com/debricked/cli/internal/file"
+	fileTestdata "github.com/debricked/cli/internal/file/testdata"
 	"github.com/debricked/cli/internal/fingerprint"
 	"github.com/debricked/cli/internal/git"
 	ioFs "github.com/debricked/cli/internal/io"
@@ -36,6 +37,7 @@ import (
 	resolveTestdata "github.com/debricked/cli/internal/resolution/testdata"
 	"github.com/debricked/cli/internal/upload"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const windowsOS = "windows"
@@ -64,6 +66,76 @@ func TestNewDebrickedScanner(t *testing.T) {
 	s := NewDebrickedScanner(&debClient, finder, uploader, cis, resolver, fingerprint, generator)
 
 	assert.NotNil(t, s)
+}
+
+type configRecordingFinder struct {
+	file.IFinder
+	options file.DebrickedOptions
+}
+
+func (f *configRecordingFinder) GetGroups(options file.DebrickedOptions) (file.Groups, error) {
+	f.options = options
+
+	return file.Groups{}, nil
+}
+
+type configRecordingUploader struct {
+	options upload.DebrickedOptions
+}
+
+func (u *configRecordingUploader) Upload(options upload.IOptions) (*upload.UploadResult, error) {
+	u.options = options.(upload.DebrickedOptions)
+
+	return &upload.UploadResult{}, nil
+}
+
+type configRecordingFingerprinter struct {
+	options fingerprint.DebrickedOptions
+}
+
+func (f *configRecordingFingerprinter) FingerprintFiles(options fingerprint.DebrickedOptions) (fingerprint.Fingerprints, error) {
+	f.options = options
+
+	return fingerprint.Fingerprints{}, nil
+}
+
+func TestScanUsesConfigExclusionsThroughout(t *testing.T) {
+	root := t.TempDir()
+	config := "exclusions: ['**/generated/**', '**/debricked-config.yaml']\n" +
+		"runtimes:\n  - name: php\n    version: '8.3.0'\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"), []byte(config), 0600))
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	defer resetWd(t, cwd)
+
+	clientMock := testdata.NewDebClientMock()
+	clientMock.SetEnterpriseCustomer(true)
+	var debClient client.IDebClient = clientMock
+	finder := &configRecordingFinder{IFinder: fileTestdata.NewFinderMock()}
+	uploader := &configRecordingUploader{}
+	resolver := &resolveTestdata.ResolverMock{}
+	fingerprinter := &configRecordingFingerprinter{}
+	generator := &callgraphTestdata.GeneratorMock{}
+	scanner := NewDebrickedScanner(&debClient, finder, uploader, ci.NewService(nil), resolver, fingerprinter, generator)
+	opts := DebrickedOptions{
+		Path: root, RepositoryName: "test", CommitName: "test",
+		Resolve: true, Fingerprint: true, CallGraph: true,
+		Exclusions: []string{"**/cli/**"}, Inclusions: []string{"**/generated/keep.go"},
+	}
+
+	require.NoError(t, scanner.Scan(opts))
+	expected := []string{"**/cli/**", "**/generated/**", "**/debricked-config.yaml"}
+	resolveOptions, ok := resolver.Options.(resolution.DebrickedOptions)
+	require.True(t, ok)
+	assert.Equal(t, expected, resolveOptions.Exclusions)
+	assert.Equal(t, expected, finder.options.Exclusions)
+	assert.Equal(t, expected, generator.LastOptions.Exclusions)
+	assert.Subset(t, fingerprinter.options.Exclusions, expected)
+	assert.Equal(t, opts.Inclusions, finder.options.Inclusions)
+	require.NotNil(t, uploader.options.DebrickedConfig)
+	configJSON, err := json.Marshal(uploader.options.DebrickedConfig)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"runtimes":[{"name":"php","version":"8.3.0"}]}`, string(configJSON))
 }
 
 func TestScan(t *testing.T) {

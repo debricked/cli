@@ -7,7 +7,93 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestConfigExclusions(t *testing.T) {
+	root := t.TempDir()
+	configPath := filepath.Join(root, "debricked-config.yaml")
+	yaml := "exclusions:\n  - '**/folder/package-lock.json'\n  - '**/generated/**'\nruntimes:\n  - name: php\n    version: '8.3.0'\n"
+	require.NoError(t, os.WriteFile(configPath, []byte(yaml), 0600))
+	existing := []string{"**/vendor/**"}
+
+	patterns, selected, err := ConfigExclusions(root, existing, nil)
+	require.NoError(t, err)
+	assert.Equal(t, configPath, selected)
+	assert.Equal(t, []string{"**/vendor/**", "**/folder/package-lock.json", "**/generated/**"}, patterns)
+	assert.Equal(t, []string{"**/vendor/**"}, existing)
+	assert.True(t, Excluded(patterns, nil, filepath.Join(root, "folder", "package-lock.json")))
+	assert.False(t, Excluded(patterns, nil, filepath.Join(root, "other", "package-lock.json")))
+	assert.True(t, Excluded(patterns, nil, filepath.Join(root, "generated", "go.mod")))
+	assert.False(t, Excluded(patterns, []string{"**/folder/package-lock.json"}, filepath.Join(root, "folder", "package-lock.json")))
+}
+
+func TestConfigExclusionsDiscoveryAndErrors(t *testing.T) {
+	root := t.TempDir()
+	patterns, selected, err := ConfigExclusions(root, []string{"existing"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"existing"}, patterns)
+	assert.Empty(t, selected)
+
+	configPath := filepath.Join(root, "debricked-config.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("exclusions: [\n"), 0600))
+	_, _, err = ConfigExclusions(root, nil, nil)
+	require.ErrorContains(t, err, "reading exclusions from debricked config")
+	require.NoError(t, os.WriteFile(configPath, []byte("exclusions: {invalid: value}\n"), 0600))
+	_, _, err = ConfigExclusions(root, nil, nil)
+	require.ErrorContains(t, err, "reading exclusions from debricked config")
+	_, _, err = ConfigExclusions(filepath.Join(root, "missing"), nil, nil)
+	require.ErrorContains(t, err, "finding debricked config")
+
+	patterns, selected, err = ConfigExclusions(root, []string{"**/debricked-config.yaml"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"**/debricked-config.yaml"}, patterns)
+	assert.Empty(t, selected)
+}
+
+func TestConfigExclusionsUsesExistingRecursiveSelection(t *testing.T) {
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	require.NoError(t, os.Mkdir(nested, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"), []byte("exclusions: [root]\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(nested, "debricked-config.yaml"), []byte("exclusions: [nested]\n"), 0600))
+	patterns, selected, err := ConfigExclusions(root, nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(nested, "debricked-config.yaml"), selected)
+	assert.Equal(t, []string{"nested"}, patterns)
+}
+
+func TestConfigExclusionsForPaths(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(first, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/debricked-config.yaml', '**/first/**']\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(second, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/second/**']\n"), 0600))
+
+	patterns, err := ConfigExclusionsForPaths([]string{first, second}, []string{"**/vendor/**"}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"**/vendor/**", "**/debricked-config.yaml", "**/first/**", "**/second/**"}, patterns)
+}
+
+func TestConfigExclusionsFilterFoundFiles(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"excluded", "included"} {
+		require.NoError(t, os.Mkdir(filepath.Join(root, dir), 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(root, dir, "go.mod"), []byte("module example\n"), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/excluded/go.mod']\n"), 0600))
+	patterns, _, err := ConfigExclusions(root, nil, nil)
+	require.NoError(t, err)
+	format, err := NewCompiledFormat(&Format{ManifestFileRegex: `^go\.mod$`})
+	require.NoError(t, err)
+	finder := &Finder{}
+	groups, err := finder.GetIncludedGroups([]*CompiledFormat{format}, DebrickedOptions{
+		RootPath: root, Exclusions: patterns,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Join(root, "included", "go.mod")}, groups.GetFiles())
+}
 
 func TestDefaultExclusions(t *testing.T) {
 	separator := string(os.PathSeparator)

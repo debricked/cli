@@ -336,6 +336,7 @@ type DebrickedConfig struct {
 	Overrides []purlConfig    `json:"override,omitempty" yaml:"overrides"`
 	Ignore    *IgnoreConfig   `json:"ignore,omitempty" yaml:"ignore,omitempty"`
 	Policies  *PoliciesConfig `json:"policies,omitempty" yaml:"policies,omitempty"`
+	Runtimes  *interface{}    `json:"runtimes,omitempty"` // Distinguish an absent section from null.
 }
 
 // IgnoreConfig matches the structure of the 'ignore' section in YAML
@@ -505,9 +506,14 @@ func GetDebrickedConfig(path string) *DebrickedConfig {
 	policies := extractPolicies(raw)
 	overrides := convertOverrides(yamlConfig.Overrides)
 
-	return &DebrickedConfig{
+	config := &DebrickedConfig{
 		Overrides: overrides,
 		Ignore:    ignore,
 		Policies:  policies,
 	}
+	if runtimes, ok := raw["runtimes"]; ok {
+		config.Runtimes = &runtimes
+	}
+
+	return config
 }

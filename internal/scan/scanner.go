@@ -80,6 +80,7 @@ type DebrickedOptions struct {
 	Experimental                bool
 	Version                     string
 	ResolutionStrictness        resolution.StrictnessLevel
+	configPath                  string
 }
 
 func NewDebrickedScanner(
@@ -116,6 +117,12 @@ func (dScanner *DebrickedScanner) Scan(o IOptions) error {
 	UpdatedEmptyCommitName(&dOptions)
 
 	if err := SetWorkingDirectory(&dOptions); err != nil {
+		return err
+	}
+
+	var err error
+	dOptions.Exclusions, dOptions.configPath, err = file.ConfigExclusions(dOptions.Path, dOptions.Exclusions, dOptions.Inclusions)
+	if err != nil {
 		return err
 	}
 
@@ -341,13 +348,19 @@ func (dScanner *DebrickedScanner) scan(options DebrickedOptions, gitMetaObject g
 	}
 
 	debug.Log("Starting upload...", options.Debug)
+	var config *upload.DebrickedConfig
+	if options.configPath != "" {
+		config = upload.GetDebrickedConfig(options.configPath)
+	} else {
+		config = dScanner.getDebrickedConfig(options.Path, options.Exclusions, options.Inclusions)
+	}
 	uploaderOptions := upload.DebrickedOptions{
 		FileGroups:             fileGroups,
 		GitMetaObject:          gitMetaObject,
 		IntegrationsName:       options.IntegrationName,
 		CallGraphUploadTimeout: options.CallGraphUploadTimeout,
 		VersionHint:            options.VersionHint,
-		DebrickedConfig:        dScanner.getDebrickedConfig(options.Path, options.Exclusions, options.Inclusions),
+		DebrickedConfig:        config,
 		TagCommitAsRelease:     options.TagCommitAsRelease,
 		Experimental:           options.Experimental,
 		NoResolve:              !options.Resolve,

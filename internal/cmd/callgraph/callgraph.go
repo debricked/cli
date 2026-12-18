@@ -143,6 +143,11 @@ func RunE(callgraph callgraph.IGenerator) func(_ *cobra.Command, args []string) 
 			return err
 		}
 
+		effectiveExclusions, err := file.ConfigExclusionsForPaths(args, viper.GetStringSlice(ExclusionFlag), viper.GetStringSlice(InclusionFlag))
+		if err != nil {
+			return err
+		}
+
 		configs := []conf.IConfig{}
 		version := viper.GetString("cliVersion")
 
@@ -158,7 +163,7 @@ func RunE(callgraph callgraph.IGenerator) func(_ *cobra.Command, args []string) 
 
 		options := cg.DebrickedOptions{
 			Paths:      args,
-			Exclusions: viper.GetStringSlice(ExclusionFlag),
+			Exclusions: effectiveExclusions,
 			Inclusions: viper.GetStringSlice(InclusionFlag),
 			Configs:    configs,
 			Timeout:    viper.GetInt(GenerateTimeoutFlag),

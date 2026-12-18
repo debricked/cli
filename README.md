@@ -74,6 +74,32 @@ Once you've installed the CLI, you're ready to scan your project. You can scan a
 
 When the scan is complete, you will see the total number of vulnerabilities found and a list of automation rules that have been evaluated. Read more about automations [here](https://debricked.com/docs/automation/automation-overview.html#automation-overview).
 
+### Runtime configuration
+You can specify runtimes in `debricked-config.yaml` using a name and version or a PURL:
+
+```yaml
+runtimes:
+  - name: "php"
+    version: "8.3.0"
+  - pURL: "pkg:apk/alpine/php83@8.3.6-r0"
+```
+
+The CLI passes these entries to the Debricked service without generating PURLs or runtime SBOM components.
+
+### File exclusions
+Add glob patterns to `debricked-config.yaml` to exclude files or directories from file discovery:
+
+```yaml
+exclusions:
+  - "**/folder/package-lock.json"
+  - "**/generated/**"
+```
+
+These patterns are added to the exclusions supplied by flags or defaults for `scan`, `files find`,
+`resolve`, `sanitize`, `fingerprint`, and `callgraph`. Patterns use the same path matching as `-e`;
+inclusion patterns still take precedence. As with scan configuration, the CLI selects one config
+file found recursively under each requested path.
+
 ### Exit codes
 | Code | Meaning |
 | ---- | ------- |

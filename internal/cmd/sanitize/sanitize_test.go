@@ -3,6 +3,8 @@ package sanitize
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/debricked/cli/internal/cmd/cmderror"
@@ -10,6 +12,7 @@ import (
 	"github.com/debricked/cli/internal/sanitize"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type sanitizerMock struct {
@@ -53,10 +56,20 @@ func TestNewSanitizeCmd(t *testing.T) {
 	assert.Equal(t, "j", cmd.Flags().Lookup(JsonFlag).Shorthand)
 }
 
+func TestRunEUsesConfigExclusions(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/generated/**']\n"), 0600))
+	mock := &sanitizerMock{}
+	_, _, err := execute(mock, root, "-e", "**/cli/**")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"**/cli/**", "**/generated/**"}, mock.options.Exclusions)
+}
+
 func TestRunEPrintsSanitizedFilesLikeFind(t *testing.T) {
 	mock := &sanitizerMock{result: sanitize.Result{Groups: sanitizedGroups}}
 
-	out, _, err := execute(mock, "x")
+	out, _, err := execute(mock, t.TempDir())
 
 	assert.NoError(t, err)
 	assert.Equal(t, `.debricked/sanitized/web/package.json
@@ -68,7 +81,7 @@ func TestRunEPrintsSanitizedFilesLikeFind(t *testing.T) {
 func TestRunEPrintsSanitizedFilesAsJson(t *testing.T) {
 	mock := &sanitizerMock{result: sanitize.Result{Groups: sanitizedGroups}}
 
-	out, _, err := execute(mock, "x", "--json")
+	out, _, err := execute(mock, t.TempDir(), "--json")
 
 	assert.NoError(t, err)
 	assert.JSONEq(t, `[
@@ -78,7 +91,7 @@ func TestRunEPrintsSanitizedFilesAsJson(t *testing.T) {
 }
 
 func TestRunEPrintsAnEmptyJsonListWhenNothingWasSanitized(t *testing.T) {
-	out, _, err := execute(&sanitizerMock{}, "x", "--json")
+	out, _, err := execute(&sanitizerMock{}, t.TempDir(), "--json")
 
 	assert.NoError(t, err)
 	assert.Equal(t, "[]\n", out)
@@ -92,11 +105,12 @@ func TestRunEPrintsSummary(t *testing.T) {
 		Skipped:   []sanitize.FileIssue{{Path: "x/pom.xml", Reason: "format is not supported by sanitize"}},
 	}}
 
-	out, errOut, err := execute(mock, "x")
+	root := t.TempDir()
+	out, errOut, err := execute(mock, root)
 
 	assert.NoError(t, err)
 	assert.Empty(t, out)
-	assert.Equal(t, "x", mock.options.RootPath)
+	assert.Equal(t, root, mock.options.RootPath)
 	assert.Contains(t, errOut, "Sanitized: 2, skipped: 1, failed: 0")
 	assert.Contains(t, errOut, "x/pom.xml: format is not supported by sanitize")
 	assert.Contains(t, errOut, "x/.debricked/sanitized")
@@ -108,7 +122,7 @@ func TestRunEExitsWithErrorWhenAFileFailed(t *testing.T) {
 		Failed: []sanitize.FileIssue{{Path: "x/yarn.lock", Reason: "content is not valid for this file type"}},
 	}}
 
-	_, errOut, err := execute(mock, "x")
+	_, errOut, err := execute(mock, t.TempDir())
 
 	var cmdErr cmderror.CommandError
 	assert.ErrorAs(t, err, &cmdErr)

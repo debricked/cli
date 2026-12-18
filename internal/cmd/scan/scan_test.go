@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewScanCmd(t *testing.T) {
@@ -66,6 +67,23 @@ func TestRunE(t *testing.T) {
 	err := runE(nil, []string{"."})
 
 	assert.NoError(t, err)
+}
+
+func TestScanExclusionFlags(t *testing.T) {
+	viper.Reset()
+	originalExclusions := exclusions
+	t.Cleanup(func() {
+		exclusions = originalExclusions
+		viper.Reset()
+	})
+	mock := &scannerMock{}
+	cmd := NewScanCmd(mock)
+	cmd.SetArgs([]string{t.TempDir(), "-e", "**/first/**", "--exclusion", "**/second/**"})
+
+	require.NoError(t, cmd.Execute())
+	options, ok := mock.options.(scan.DebrickedOptions)
+	require.True(t, ok)
+	assert.Equal(t, []string{"**/first/**", "**/second/**"}, options.Exclusions)
 }
 
 func TestRunENoPath(t *testing.T) {

@@ -3,13 +3,37 @@ package fingerprint
 import (
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/debricked/cli/internal/fingerprint"
 	"github.com/debricked/cli/internal/fingerprint/testdata"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+type recordingFingerprinter struct {
+	options fingerprint.DebrickedOptions
+}
+
+func (f *recordingFingerprinter) FingerprintFiles(options fingerprint.DebrickedOptions) (fingerprint.Fingerprints, error) {
+	f.options = options
+
+	return fingerprint.Fingerprints{}, &fingerprint.FingerprintFileExistsError{}
+}
+
+func TestRunEUsesConfigExclusions(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/generated/**']\n"), 0600))
+	mock := &recordingFingerprinter{}
+	cmd := NewFingerprintCmd(mock)
+
+	require.NoError(t, RunE(mock)(cmd, []string{root}))
+	assert.Contains(t, mock.options.Exclusions, "**/generated/**")
+	assert.Contains(t, mock.options.Exclusions, "**/*.yaml")
+}
 
 func TestNewFingerprintCmd(t *testing.T) {
 	var f fingerprint.IFingerprint
