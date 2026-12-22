@@ -114,8 +114,12 @@ func RunE(resolver resolution.IResolver) func(_ *cobra.Command, args []string) e
 		if err != nil {
 			return err
 		}
+		effectiveExclusions, err := file.ConfigExclusionsForPaths(args, viper.GetStringSlice(ExclusionFlag), viper.GetStringSlice(InclusionFlag))
+		if err != nil {
+			return err
+		}
 		options := resolution.DebrickedOptions{
-			Exclusions:           viper.GetStringSlice(ExclusionFlag),
+			Exclusions:           effectiveExclusions,
 			Inclusions:           viper.GetStringSlice(InclusionFlag),
 			Verbose:              viper.GetBool(VerboseFlag),
 			Regenerate:           viper.GetInt(RegenerateFlag),

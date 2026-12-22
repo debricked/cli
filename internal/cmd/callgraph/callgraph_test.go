@@ -2,12 +2,15 @@ package callgraph
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/debricked/cli/internal/callgraph"
 	callgraphTestdata "github.com/debricked/cli/internal/callgraph/testdata"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewCallgraphCmd(t *testing.T) {
@@ -57,6 +60,18 @@ func TestRunE(t *testing.T) {
 	err := runE(nil, []string{"."})
 
 	assert.NoError(t, err)
+}
+
+func TestRunEUsesConfigExclusions(t *testing.T) {
+	viper.Reset()
+	defer viper.Reset()
+	viper.Set(ExclusionFlag, []string{"**/cli/**"})
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "debricked-config.yaml"),
+		[]byte("exclusions: ['**/generated/**']\n"), 0600))
+	g := &callgraphTestdata.GeneratorMock{}
+	require.NoError(t, RunE(g)(nil, []string{root}))
+	assert.Equal(t, []string{"**/cli/**", "**/generated/**"}, g.LastOptions.Exclusions)
 }
 
 func TestRunEVerbosePassesEngineLoggingFlag(t *testing.T) {

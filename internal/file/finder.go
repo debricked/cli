@@ -64,6 +64,12 @@ func NewFinder(c client.IDebClient, fs ioFs.IFileSystem) (*Finder, error) {
 }
 
 func (finder *Finder) GetConfigPath(rootPath string, exclusions []string, inclusions []string) string {
+	configPath, _ := findConfigPath(rootPath, exclusions, inclusions)
+
+	return configPath
+}
+
+func findConfigPath(rootPath string, exclusions []string, inclusions []string) (string, error) {
 	var configPath string
 
 	if len(rootPath) == 0 {
@@ -85,10 +91,10 @@ func (finder *Finder) GetConfigPath(rootPath string, exclusions []string, inclus
 		},
 	)
 	if err != nil {
-		return ""
+		return "", err
 	}
 
-	return configPath
+	return configPath, nil
 }
 
 func isCompressed(filename string) bool {

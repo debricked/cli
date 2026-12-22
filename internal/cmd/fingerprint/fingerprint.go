@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/debricked/cli/internal/file"
 	"github.com/debricked/cli/internal/fingerprint"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -71,17 +72,27 @@ $ debricked scan . --include '**/node_modules/**'`)
 }
 
 func RunE(f fingerprint.IFingerprint) func(_ *cobra.Command, args []string) error {
-	return func(_ *cobra.Command, args []string) error {
+	return func(cmd *cobra.Command, args []string) error {
 		path := ""
 		if len(args) > 0 {
 			path = args[0]
 		}
+		configSearchExclusions := exclusions
+		if cmd == nil || !cmd.Flags().Changed(ExclusionFlag) {
+			configSearchExclusions = file.DefaultExclusions()
+		}
+		configExclusions, _, err := file.ConfigExclusions(path, configSearchExclusions, inclusions)
+		if err != nil {
+			return err
+		}
+		effectiveExclusions := append([]string(nil), exclusions...)
+		effectiveExclusions = append(effectiveExclusions, configExclusions[len(configSearchExclusions):]...)
 		var outputFilePath = filepath.Join(outputDir, fingerprint.OutputFileNameFingerprints)
 		options := fingerprint.DebrickedOptions{
 			OutputPath:                   outputFilePath,
 			Regenerate:                   shouldRegenerateFingerprintFile,
 			Path:                         path,
-			Exclusions:                   exclusions,
+			Exclusions:                   effectiveExclusions,
 			Inclusions:                   inclusions,
 			FingerprintCompressedContent: shouldFingerprintCompressedContent,
 			MinFingerprintContentLength:  minFingerprintContentLength,
