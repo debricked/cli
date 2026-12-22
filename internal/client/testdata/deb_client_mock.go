@@ -60,6 +60,16 @@ func (mock *DebClientMock) Post(uri string, format string, body *bytes.Buffer, t
 	return mock.realDebClient.Post(uri, format, body, timeout)
 }
 
+func (mock *DebClientMock) PostOnce(uri string, format string, body *bytes.Buffer) (*http.Response, error) {
+	response, err := mock.popResponse(mock.RemoveQueryParamsFromUri(uri))
+
+	if response != nil || !mock.serviceUp {
+		return response, err
+	}
+
+	return mock.realDebClient.PostOnce(uri, format, body)
+}
+
 func (mock *DebClientMock) SetAccessToken(_ *string) {}
 
 type MockResponse struct {
