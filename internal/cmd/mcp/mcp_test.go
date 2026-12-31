@@ -3,12 +3,14 @@ package mcp
 import (
 	"testing"
 
+	"github.com/debricked/cli/internal/client/testdata"
+	"github.com/debricked/cli/internal/remediation"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestNewMCPCmd(t *testing.T) {
 	token := ""
-	cmd := NewMCPCmd(&token, fakeAuthenticator{}, "https://debricked.com")
+	cmd := NewMCPCmd(&token, fakeAuthenticator{}, testdata.NewDebClientMock(), remediation.Remediator{})
 	commands := cmd.Commands()
 	nbrOfCommands := 4
 	assert.Lenf(t, commands, nbrOfCommands, "failed to assert that there were %d sub commands connected", nbrOfCommands)

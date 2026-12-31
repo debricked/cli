@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/debricked/cli/internal/cmd/cmderror"
+	"github.com/debricked/cli/internal/mcpvulnerabilities"
 	"github.com/debricked/fortify-sca-mcp/v26/pkg/server"
 	"github.com/stretchr/testify/assert"
 	"golang.org/x/oauth2"
@@ -26,7 +27,7 @@ func TestNewStartCmdMissingToken(t *testing.T) {
 		return nil
 	}
 	token := ""
-	cmd := NewStartCmd(&token, fakeAuthenticator{err: errors.New("not logged in")}, "https://debricked.com")
+	cmd := NewStartCmd(&token, fakeAuthenticator{err: errors.New("not logged in")}, "https://debricked.com", nil)
 	cmd.SetArgs([]string{})
 
 	err := cmd.Execute()
@@ -51,7 +52,7 @@ func TestNewStartCmdExplicitTokenTakesPrecedence(t *testing.T) {
 
 	token := "explicit-token"
 	authenticator := fakeAuthenticator{token: &oauth2.Token{RefreshToken: "cached-refresh-token"}} //nolint:gosec // test fixture, not a real credential
-	cmd := NewStartCmd(&token, authenticator, "https://debricked.com")
+	cmd := NewStartCmd(&token, authenticator, "https://debricked.com", nil)
 
 	err := cmd.Execute()
 
@@ -78,7 +79,7 @@ func TestNewStartCmdFallsBackToCachedLogin(t *testing.T) {
 		AccessToken:  "cached-jwt",
 		RefreshToken: "cached-refresh-token",
 	}}
-	cmd := NewStartCmd(&token, authenticator, "https://debricked.com")
+	cmd := NewStartCmd(&token, authenticator, "https://debricked.com", nil)
 
 	err := cmd.Execute()
 
@@ -89,6 +90,29 @@ func TestNewStartCmdFallsBackToCachedLogin(t *testing.T) {
 	fetched, err := gotOptions.TokenFetcher(context.Background())
 	assert.NoError(t, err)
 	assert.Equal(t, "cached-jwt", fetched, "TokenFetcher should hand out the cached session's JWT, not the refresh token")
+}
+
+func TestNewStartCmdWiresTheVulnerabilityTools(t *testing.T) {
+	original := serveFn
+	defer func() { serveFn = original }()
+	originalVerify := verifyFn
+	defer func() { verifyFn = originalVerify }()
+	verifyFn = func(context.Context, server.Options) error { return nil }
+
+	for _, token := range []string{"explicit-token", ""} {
+		var gotOptions server.Options
+		serveFn = func(_ context.Context, options server.Options, _ io.Reader, _ io.Writer) error {
+			gotOptions = options
+
+			return nil
+		}
+		authenticator := fakeAuthenticator{token: &oauth2.Token{AccessToken: "cached-jwt"}} //nolint:gosec // test fixture, not a real credential
+		cmd := NewStartCmd(&token, authenticator, "https://debricked.com", &mcpvulnerabilities.Service{})
+
+		assert.NoError(t, cmd.Execute())
+		assert.NotNil(t, gotOptions.ListVulnerabilities, "token %q", token)
+		assert.NotNil(t, gotOptions.FixVulnerabilities, "token %q", token)
+	}
 }
 
 func TestNewStartCmdPropagatesBaseURL(t *testing.T) {
@@ -111,7 +135,7 @@ func TestNewStartCmdPropagatesBaseURL(t *testing.T) {
 	}
 
 	token := "token123"
-	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://on-prem.example.com")
+	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://on-prem.example.com", nil)
 
 	err := cmd.Execute()
 
@@ -138,7 +162,7 @@ func TestNewStartCmdVerifyFailurePreventsServe(t *testing.T) {
 	}
 
 	token := "bad-token"
-	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com")
+	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com", nil)
 
 	err := cmd.Execute()
 
@@ -164,7 +188,7 @@ func TestNewStartCmdContextPropagation(t *testing.T) {
 	}
 
 	token := "token123"
-	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com")
+	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	cmd.SetContext(ctx)
@@ -187,7 +211,7 @@ func TestNewStartCmdContextCanceledIsCleanExit(t *testing.T) {
 	}
 
 	token := "token123"
-	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com")
+	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com", nil)
 
 	err := cmd.Execute()
 
@@ -206,7 +230,7 @@ func TestNewStartCmdServeError(t *testing.T) {
 	}
 
 	token := "token123"
-	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com")
+	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com", nil)
 
 	err := cmd.Execute()
 
@@ -232,7 +256,7 @@ func TestNewStartCmdNoStdout(t *testing.T) {
 	defer func() { os.Stdout = oldStdout }()
 
 	token := "token123"
-	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com")
+	cmd := NewStartCmd(&token, fakeAuthenticator{}, "https://debricked.com", nil)
 	execErr := cmd.Execute()
 
 	_ = w.Close()
