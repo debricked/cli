@@ -17,6 +17,15 @@ import (
 var NoResErr = errors.New("failed to get response. Check out the Debricked status page: https://status.debricked.com/")
 var SupportedFormatsFallbackError = errors.New("get supported formats from the server. Using cached data instead")
 
+// ErrForbidden is returned for a 403 response.
+var ErrForbidden = errors.New(`Forbidden. You don't have the necessary access to perform this action. 
+		Make sure your access token has proper access https://docs.debricked.com/product/administration/generate-access-token
+		For enterprise users: Contact your Debricked company admin or repository admin to request proper access https://docs.debricked.com/product/administration/users/role-based-access-control-enterprise`)
+
+// ErrUnauthorized is returned for a 401 response that re-authenticating did not resolve.
+var ErrUnauthorized = errors.New(`Unauthorized. Specify access token. 
+Read more on https://docs.debricked.com/product/administration/generate-access-token`)
+
 func get(uri string, debClient *DebClient, retry bool, format string) (*http.Response, error) {
 	request, err := newRequest("GET", *debClient.host+uri, debClient.jwtToken, format, nil)
 	if err != nil {
@@ -138,27 +147,21 @@ func interpret(res *http.Response, request func() (*http.Response, error), debCl
 	if res == nil {
 		return nil, NoResErr
 	} else if res.StatusCode == http.StatusForbidden {
-		errMsg := `Forbidden. You don't have the necessary access to perform this action. 
-		Make sure your access token has proper access https://docs.debricked.com/product/administration/generate-access-token
-		For enterprise users: Contact your Debricked company admin or repository admin to request proper access https://docs.debricked.com/product/administration/users/role-based-access-control-enterprise`
-
-		return nil, errors.New(errMsg)
+		return nil, ErrForbidden
 	} else if res.StatusCode == http.StatusUnauthorized {
-		errMsg := `Unauthorized. Specify access token. 
-Read more on https://docs.debricked.com/product/administration/generate-access-token`
 		if retry {
 			// The response is replaced by the retried request's: release its connection.
 			_, _ = io.Copy(io.Discard, res.Body)
 			_ = res.Body.Close()
 			err := debClient.authenticate()
 			if err != nil {
-				return nil, errors.New(errMsg)
+				return nil, ErrUnauthorized
 			}
 
 			return request()
 		}
 
-		return nil, errors.New(errMsg)
+		return nil, ErrUnauthorized
 	}
 
 	return res, nil
