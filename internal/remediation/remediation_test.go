@@ -134,6 +134,20 @@ func TestRemediateWritesTheFiles(t *testing.T) {
 	}, debClient.bodies[0])
 }
 
+func TestRemediateReportsTheVulnerabilitiesNotFixed(t *testing.T) {
+	dir, _ := newRepository(t)
+	debClient := &fakeClient{status: http.StatusOK, body: `{"success": true, "updatedFiles": [], "pullRequestId": 3,
+		"notFixed": [{"cve": "CVE-2021-1", "reason": "no_fix_available"}]}`}
+
+	result, err := Remediator{DebClient: debClient}.Remediate(Options{RootPath: dir, Repository: "acme/app", CVEs: []string{"CVE-2021-1"}})
+
+	require.NoError(t, err)
+	assert.Equal(t, []NotFixed{{CVE: "CVE-2021-1", Reason: "no_fix_available"}}, result.NotFixed)
+	encoded, err := json.Marshal(Result{})
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "notFixed", "the remediate output is unchanged without notFixed")
+}
+
 func TestRemediateAllReadsTheRepositoryFromTheRemote(t *testing.T) {
 	dir, repo := newRepository(t)
 	_, err := repo.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{"https://gitlab.com/group/sub/app.git"}})
@@ -279,7 +293,7 @@ func TestChangedFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "web", "package.json"), []byte("edited\n"), 0600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "new file.txt"), []byte("x\n"), 0600))
 
-	fromGit, err := gitStatus(dir)
+	fromGit, err := ChangedFiles(dir)
 	require.NoError(t, err)
 
 	sort.Strings(fromGit)
@@ -298,7 +312,7 @@ func TestRemediateNeedsGit(t *testing.T) {
 }
 
 func TestGitStatusOutsideARepository(t *testing.T) {
-	_, err := gitStatus(t.TempDir())
+	_, err := ChangedFiles(t.TempDir())
 
 	assert.ErrorContains(t, err, "failed to read the git status")
 }
@@ -379,7 +393,7 @@ func TestChangedFilesWithAWorktreeRename(t *testing.T) {
 	output, err := command.CombinedOutput()
 	require.NoError(t, err, string(output))
 
-	changed, err := gitStatus(dir)
+	changed, err := ChangedFiles(dir)
 
 	require.NoError(t, err)
 	sort.Strings(changed)

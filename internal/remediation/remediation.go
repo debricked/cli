@@ -65,13 +65,20 @@ type request struct {
 }
 
 type response struct {
-	Success            bool     `json:"success"`
-	RecommendedVersion string   `json:"recommendedVersion"`
-	UpdatedFiles       []File   `json:"updatedFiles"`
-	CommitMessage      string   `json:"commitMessage"`
-	PullRequestID      int      `json:"pullRequestId"`
-	Error              string   `json:"error"`
-	Errors             []string `json:"errors"`
+	Success            bool       `json:"success"`
+	RecommendedVersion string     `json:"recommendedVersion"`
+	UpdatedFiles       []File     `json:"updatedFiles"`
+	CommitMessage      string     `json:"commitMessage"`
+	PullRequestID      int        `json:"pullRequestId"`
+	Error              string     `json:"error"`
+	Errors             []string   `json:"errors"`
+	NotFixed           []NotFixed `json:"notFixed"`
+}
+
+// NotFixed is a requested vulnerability the backend could not fix, and why.
+type NotFixed struct {
+	CVE    string `json:"cve"`
+	Reason string `json:"reason"`
 }
 
 type Result struct {
@@ -83,6 +90,8 @@ type Result struct {
 	CommitMessage string `json:"commitMessage"`
 	// UpdatedFiles are the paths written, relative to the repository root.
 	UpdatedFiles []string `json:"updatedFiles"`
+	// NotFixed lists the vulnerabilities the backend reported it could not fix.
+	NotFixed []NotFixed `json:"notFixed,omitempty"`
 }
 
 type IRemediator interface {
@@ -124,6 +133,7 @@ func (r Remediator) Remediate(options Options) (Result, error) {
 		RecommendedVersion: reply.RecommendedVersion,
 		CommitMessage:      reply.CommitMessage,
 		UpdatedFiles:       []string{},
+		NotFixed:           reply.NotFixed,
 	}
 	if err = checkPaths(reply.UpdatedFiles); err != nil {
 		return result, err
@@ -166,7 +176,7 @@ func cleanRepository(rootPath string, options Options) (target, error) {
 		return target{}, fmt.Errorf("no git repository at %s. Run the command from the repository root. %w", rootPath, err)
 	}
 	// Checked before the request, as the backend records a pull request for every one.
-	changed, err := gitStatus(rootPath)
+	changed, err := ChangedFiles(rootPath)
 	if err != nil {
 		return target{}, err
 	}
@@ -281,10 +291,10 @@ func isGitDir(name string) bool {
 	return strings.EqualFold(name, ".git") || strings.HasPrefix(strings.ToUpper(name), "GIT~")
 }
 
-// gitStatus lists what git status reports: staged, unstaged and untracked files, not ignored ones.
-// The git binary is required, as go-git's status differs from it for line endings, global
-// ignore files and submodules.
-func gitStatus(rootPath string) ([]string, error) {
+// ChangedFiles lists what git status reports at rootPath: staged, unstaged and untracked files,
+// not ignored ones. The git binary is required, as go-git's status differs from it for line
+// endings, global ignore files and submodules.
+func ChangedFiles(rootPath string) ([]string, error) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return nil, fmt.Errorf("%w. Install git: it is needed to check that the working tree is clean", ErrNoGit)
 	}
