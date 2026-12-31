@@ -42,7 +42,7 @@ func CheckServer(ctx context.Context, command string, args []string, timeout tim
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, command, args...) // #nosec G204 -- command/args come from the user's own MCP client config, not external input
+	cmd := exec.CommandContext(ctx, command, args...) // #nosec G204 -- callers must only pass trusted commands; `mcp status` refuses unrecognised project-config commands
 
 	stdin, stdout, stderr, err := setupCommand(cmd)
 	if err != nil {

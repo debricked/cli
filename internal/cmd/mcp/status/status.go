@@ -3,6 +3,8 @@ package status
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/debricked/cli/internal/cmd/cmderror"
 	"github.com/debricked/cli/internal/io"
@@ -16,6 +18,7 @@ import (
 // starts and authenticates.
 func NewStatusCmd(fs io.IFileSystem, env mcpclient.IEnvironment) *cobra.Command {
 	var clientFlag string
+	var trustProjectConfig bool
 
 	cmd := &cobra.Command{
 		Use:   "status",
@@ -23,7 +26,11 @@ func NewStatusCmd(fs io.IFileSystem, env mcpclient.IEnvironment) *cobra.Command 
 		Long: `Check whether the "debricked" MCP server entry is present in supported clients'
 configuration files, and perform a live MCP handshake against the exact command found
 there to confirm it starts and authenticates successfully. Checks vscode, claude, and
-cursor if --client is omitted.`,
+cursor if --client is omitted.
+
+Project configs (./.vscode/mcp.json, ./.cursor/mcp.json) may come from a cloned
+repository, so their command is only run if it is "debricked mcp start". Pass
+--trust-project-config to run any other project command.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cmd.SilenceUsage = true
 
@@ -39,7 +46,7 @@ cursor if --client is omitted.`,
 			ok := true
 			for _, client := range clients {
 				for _, global := range scopesFor(client) {
-					if !checkClientScope(cmd, fs, env, client, global) {
+					if !checkClientScope(cmd, fs, env, client, global, trustProjectConfig) {
 						ok = false
 					}
 				}
@@ -54,6 +61,7 @@ cursor if --client is omitted.`,
 	}
 
 	cmd.Flags().StringVar(&clientFlag, "client", "", "Only check one client: vscode, claude, or cursor.")
+	cmd.Flags().BoolVar(&trustProjectConfig, "trust-project-config", false, "Run project-level server commands even if they are not \"debricked mcp start\".")
 
 	return cmd
 }
@@ -76,7 +84,7 @@ func scopeLabel(global bool) string {
 
 // checkClientScope reports the config + live-handshake status for one client/scope
 // combination and returns false if anything is missing or failing.
-func checkClientScope(cmd *cobra.Command, fs io.IFileSystem, env mcpclient.IEnvironment, client mcpclient.Client, global bool) bool {
+func checkClientScope(cmd *cobra.Command, fs io.IFileSystem, env mcpclient.IEnvironment, client mcpclient.Client, global, trustProjectConfig bool) bool {
 	out := cmd.OutOrStdout()
 	label := fmt.Sprintf("%s (%s)", client, scopeLabel(global))
 
@@ -109,6 +117,14 @@ func checkClientScope(cmd *cobra.Command, fs io.IFileSystem, env mcpclient.IEnvi
 	}
 	_, _ = fmt.Fprintf(out, "%s %s: configured (%s)\n", color.GreenString("✔"), label, path)
 
+	// A project config can come from a cloned repository, so its command is untrusted.
+	if !global && !trustProjectConfig && !isDebrickedServer(command, args, env) {
+		_, _ = fmt.Fprintf(out, "  %s server check skipped: the project config runs %q, not \"debricked mcp start\". Review it, then rerun with --trust-project-config to run it.\n",
+			color.YellowString("!"), strings.Join(append([]string{command}, args...), " "))
+
+		return false
+	}
+
 	if err := mcpclient.CheckServer(cmd.Context(), command, args, mcpclient.DefaultHandshakeTimeout); err != nil {
 		_, _ = fmt.Fprintf(out, "  %s server check failed: %v\n", color.RedString("✘"), err)
 
@@ -117,4 +133,19 @@ func checkClientScope(cmd *cobra.Command, fs io.IFileSystem, env mcpclient.IEnvi
 	_, _ = fmt.Fprintf(out, "  %s server responded to a live MCP handshake\n", color.GreenString("✔"))
 
 	return true
+}
+
+// isDebrickedServer reports whether command and args are what `mcp setup` writes: the
+// "debricked" command (resolved from PATH, never the current directory) or this binary's
+// own path, with exactly "mcp start".
+func isDebrickedServer(command string, args []string, env mcpclient.IEnvironment) bool {
+	if len(args) != 2 || args[0] != "mcp" || args[1] != "start" {
+		return false
+	}
+	if command == "debricked" {
+		return true
+	}
+	executable, err := env.Executable()
+
+	return err == nil && executable != "" && filepath.Clean(command) == filepath.Clean(executable)
 }
