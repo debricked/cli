@@ -9,6 +9,7 @@ import (
 
 	"github.com/debricked/cli/internal/auth"
 	"github.com/debricked/cli/internal/cmd/cmderror"
+	"github.com/debricked/cli/internal/mcpvulnerabilities"
 	"github.com/debricked/fortify-sca-mcp/v26/pkg/server"
 	"github.com/spf13/cobra"
 )
@@ -22,8 +23,9 @@ var verifyFn = server.VerifyAccessToken
 // APIVersion matches the Debricked API version the rest of the CLI targets (e.g. /api/1.0/...).
 const APIVersion = "1.0"
 
-// NewStartCmd creates the `mcp start` command, which runs an MCP server over stdio.
-func NewStartCmd(accessToken *string, authenticator auth.IAuthenticator, baseURL string) *cobra.Command {
+// NewStartCmd creates the `mcp start` command, which runs an MCP server over stdio. When
+// vulnerabilities is set, the server also lists and fixes the repository's vulnerabilities.
+func NewStartCmd(accessToken *string, authenticator auth.IAuthenticator, baseURL string, vulnerabilities *mcpvulnerabilities.Service) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "start",
 		Short: "Start the Debricked MCP server over stdio.",
@@ -34,6 +36,10 @@ func NewStartCmd(accessToken *string, authenticator auth.IAuthenticator, baseURL
 			options, err := buildServerOptions(*accessToken, authenticator, baseURL)
 			if err != nil {
 				return cmderror.CommandError{Code: 1, Err: err}
+			}
+			if vulnerabilities != nil {
+				options.ListVulnerabilities = vulnerabilities.List
+				options.FixVulnerabilities = vulnerabilities.Fix
 			}
 
 			if err := verifyFn(cmd.Context(), options); err != nil {

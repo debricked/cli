@@ -63,7 +63,7 @@ Read more: https://docs.debricked.com/product/administration/generate-access-tok
 	rootCmd.AddCommand(policy.NewPolicyCmd(container.PolicyValidator()))
 	rootCmd.AddCommand(sanitize.NewSanitizeCmd(container.Sanitizer()))
 	rootCmd.AddCommand(remediate.NewRemediateCmd(container.Remediator()))
-	rootCmd.AddCommand(mcp.NewMCPCmd(&accessToken, container.Authenticator(), container.DebClient().Host()))
+	rootCmd.AddCommand(mcp.NewMCPCmd(&accessToken, container.Authenticator(), container.DebClient(), container.Remediator()))
 
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 
